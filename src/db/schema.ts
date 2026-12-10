@@ -224,8 +224,11 @@ export const photos = pgTable(
     }),
     caption: text('caption').notNull().default(''),
     mimeType: text('mime_type').notNull(),
-    imageData: text('image_data').notNull(), // base64, ya reducida en el celular antes de subirla
-    thumbData: text('thumb_data').notNull(), // base64, miniatura para la cuadrícula
+    // La foto vive en la nube (cloudId/cloudUrl) o, si no está configurada, aquí en base64.
+    cloudId: text('cloud_id'),
+    cloudUrl: text('cloud_url'),
+    imageData: text('image_data'),
+    thumbData: text('thumb_data'),
     width: integer('width').notNull().default(0),
     height: integer('height').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

@@ -25,6 +25,11 @@ const STATEMENTS = [
      created_at timestamptz NOT NULL DEFAULT now()
    )`,
   `CREATE INDEX IF NOT EXISTS photos_created_at_idx ON photos (created_at)`,
+  `ALTER TABLE photos ADD COLUMN IF NOT EXISTS cloud_id text`,
+  `ALTER TABLE photos ADD COLUMN IF NOT EXISTS cloud_url text`,
+  // Las fotos que viven en la nube no guardan nada en estas dos columnas.
+  `ALTER TABLE photos ALTER COLUMN image_data DROP NOT NULL`,
+  `ALTER TABLE photos ALTER COLUMN thumb_data DROP NOT NULL`,
 ];
 
 async function main() {
