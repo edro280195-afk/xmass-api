@@ -2,7 +2,12 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { DatabaseService } from '../db/database.service.js';
 import { eventConfig } from '../db/schema.js';
-import { generateInviteCode, inviteCodesMatch, normalizeInviteCode } from './invite-code.js';
+import {
+  generateInviteCode,
+  inviteCodesMatch,
+  isInviteRequired,
+  normalizeInviteCode,
+} from './invite-code.js';
 import { RateLimitService } from './rate-limit.service.js';
 
 const MAX_CODE_FAILURES = 15;
@@ -31,8 +36,13 @@ export class InviteService {
     return code;
   }
 
-  /** Lanza 401 si el código no coincide con el de la invitación familiar. */
+  /**
+   * Lanza 401 si el código no coincide con el de la invitación familiar.
+   * Con INVITE_REQUIRED=false no pide nada (útil mientras la app se prueba).
+   */
   async assertValid(rawCode: string | undefined, clientKey: string): Promise<void> {
+    if (!isInviteRequired()) return;
+
     const limitKey = `invite:${clientKey}`;
     this.rateLimit.assertAllowed(limitKey, MAX_CODE_FAILURES);
 

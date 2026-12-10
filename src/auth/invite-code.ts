@@ -25,3 +25,13 @@ export function inviteCodesMatch(
   const right = Buffer.from(normalizeInviteCode(expected));
   return right.length > 0 && left.length === right.length && crypto.timingSafeEqual(left, right);
 }
+
+const OFF_VALUES = new Set(['false', '0', 'no', 'off']);
+
+/**
+ * El código de invitación se exige salvo que INVITE_REQUIRED diga lo contrario
+ * (false, 0, no u off). Sin la variable, la API sigue cerrada: es lo más seguro.
+ */
+export function isInviteRequired(env: Record<string, string | undefined> = process.env): boolean {
+  return !OFF_VALUES.has((env.INVITE_REQUIRED ?? '').trim().toLowerCase());
+}
