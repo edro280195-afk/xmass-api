@@ -53,7 +53,7 @@ export class SpotifyService {
   getRedirectUri(): string {
     return (
       process.env.SPOTIFY_REDIRECT_URI ||
-      `http://localhost:${process.env.PORT ?? 3000}/api/playlist/spotify/callback`
+      `http://127.0.0.1:${process.env.PORT ?? 3000}/api/playlist/spotify/callback`
     );
   }
 
