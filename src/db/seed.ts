@@ -1,7 +1,9 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
+import { generateInviteCode } from '../auth/invite-code.js';
 import * as schema from './schema.js';
 
 const { Pool } = pg;
@@ -24,19 +26,20 @@ async function main() {
     return;
   }
 
-  console.log('Seeding Navidad 2026 database...');
+  console.log('Creando la base de datos de Navidad 2026...');
+  const adminPin = String(crypto.randomInt(10000)).padStart(4, '0');
 
   await db.insert(schema.eventConfig).values({
     id: 'navidad-2026',
     title: 'Navidad 2026',
-    subtitle: 'Reunión Familiar · ¡Este año nos organizamos en equipo!',
+    subtitle: 'Este año nos organizamos en equipo',
     eventDate: new Date('2026-12-24T20:00:00-06:00'),
-    locationName: 'Casa de la Familia (por confirmar en Admin)',
-    locationAddress: 'Agrega aquí la dirección exacta desde el panel Admin',
-    mapsUrl: 'https://maps.google.com',
-    wazeUrl: 'https://waze.com',
+    locationName: 'Lugar por confirmar',
+    locationAddress: '',
+    mapsUrl: '',
+    wazeUrl: '',
     pinMode: 'FAMILY',
-    sharedPin: '2026',
+    inviteCode: generateInviteCode(),
     giftBudget: '350.00',
     itinerary: [
       {
@@ -44,48 +47,43 @@ async function main() {
         time: '19:30',
         title: 'Llegada y bienvenida con ponche',
         description: 'Acomodamos platillos, saludos y fotos iniciales',
-        emoji: '☕',
       },
       {
         id: '2',
         time: '20:30',
         title: 'Piñata y actividades en familia',
         description: 'Primero los peques y luego adultos',
-        emoji: '🪅',
       },
       {
         id: '3',
         time: '21:30',
         title: 'Cena navideña',
         description: 'Todos a la mesa a disfrutar lo que preparamos',
-        emoji: '🍽️',
       },
       {
         id: '4',
         time: '23:00',
         title: 'Intercambio de regalos',
         description: 'Revelamos a nuestro amigo secreto',
-        emoji: '🎁',
       },
       {
         id: '5',
         time: '00:00',
         title: '¡Feliz Navidad y brindis!',
         description: 'Abrazos, brindis y música',
-        emoji: '🥂',
       },
     ],
   });
 
-  // 1) Organizer family (PIN 2026 pre-set so organizer can enter immediately)
+  // 1) Familia del organizador, con un PIN al azar que se muestra al terminar
   const [hostFamily] = await db
     .insert(schema.familyGroups)
     .values({
       name: 'Familia Anfitriona',
       alias: 'Los Reyes del Ponche',
-      avatarEmoji: '🎅',
-      accentColor: '#c81e32',
-      pin: '2026',
+      avatarEmoji: 'crown',
+      accentColor: '#e11d38',
+      pin: adminPin,
     })
     .returning();
 
@@ -108,8 +106,8 @@ async function main() {
     .values({
       name: 'Familia Pérez García',
       alias: 'Los Elfos Bailarines',
-      avatarEmoji: '🧝',
-      accentColor: '#166534',
+      avatarEmoji: 'spark',
+      accentColor: '#0284c7',
       pin: null,
     })
     .returning();
@@ -146,9 +144,8 @@ async function main() {
 
   // Starter announcement
   await db.insert(schema.announcements).values({
-    title: '¡Bienvenidos a Navidad 2026!',
-    body: 'Este año nos organizamos entre todos para que nadie cargue con todo. Pueden entrar a cualquier fase en el orden que quieran: confirmar asistencia, apartar compras, votar actividades o sumar canciones a la playlist.',
-    emoji: '🎄',
+    title: 'Nos vemos el 24',
+    body: 'Confirma quiénes van de tu casa y aparta algo de la lista para que nadie cargue con todo.',
     pinned: true,
     authorMemberId: adminMember.id,
   });
@@ -206,7 +203,6 @@ async function main() {
       title: 'Piñata Navideña',
       description: 'Clásica piñata de 7 picos con turno para niños y ronda especial para adultos.',
       scheduledTime: '20:30',
-      emoji: '🪅',
       createdByMemberId: adminMember.id,
     })
     .returning();
@@ -224,7 +220,6 @@ async function main() {
       title: 'Lotería Navideña',
       description: 'Rondas rápidas con premios simbólicos y risas garantizadas.',
       scheduledTime: '22:15',
-      emoji: '🃏',
       createdByMemberId: adminMember.id,
     })
     .returning();
@@ -235,7 +230,8 @@ async function main() {
     { activityId: loteria.id, itemName: 'Premios chicos / chocolates', quantity: '6 pzas', status: 'PENDING' },
   ]);
 
-  console.log('Seed completed successfully!');
+  console.log('Listo. PIN de la familia del organizador: ' + adminPin);
+  console.log('Enlace de invitación: npm run invitacion');
   await pool.end();
 }
 

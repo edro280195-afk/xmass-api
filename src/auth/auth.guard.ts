@@ -6,7 +6,10 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
 import type { Request } from 'express';
+import { DatabaseService } from '../db/database.service.js';
+import { members } from '../db/schema.js';
 import { AuthPayload, TokenService } from './token.service.js';
 
 export interface AuthenticatedRequest extends Request {
@@ -15,34 +18,35 @@ export interface AuthenticatedRequest extends Request {
 
 @Injectable()
 export class AuthGuard implements CanActivate {
-  constructor(private readonly tokenService: TokenService) {}
+  constructor(
+    private readonly tokenService: TokenService,
+    private readonly dbService: DatabaseService,
+  ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       throw new UnauthorizedException('Debes iniciar sesión con tu familia');
     }
-    const token = authHeader.slice(7).trim();
-    req.user = this.tokenService.verify(token);
-    return true;
-  }
-}
+    const payload = this.tokenService.verify(authHeader.slice(7).trim());
 
-@Injectable()
-export class OptionalAuthGuard implements CanActivate {
-  constructor(private readonly tokenService: TokenService) {}
+    // La sesión dura semanas: si borran al integrante o le quitan el rol de
+    // organizador, debe notarse de inmediato y no cuando expire el token.
+    const [member] = await this.dbService.db
+      .select({
+        familyGroupId: members.familyGroupId,
+        fullName: members.fullName,
+        isAdmin: members.isAdmin,
+      })
+      .from(members)
+      .where(eq(members.id, payload.memberId));
 
-  canActivate(context: ExecutionContext): boolean {
-    const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      try {
-        req.user = this.tokenService.verify(authHeader.slice(7).trim());
-      } catch {
-        req.user = undefined;
-      }
+    if (!member) {
+      throw new UnauthorizedException('Tu acceso ya no existe. Pide ayuda al organizador.');
     }
+
+    req.user = { ...payload, ...member };
     return true;
   }
 }
@@ -59,11 +63,8 @@ export class AdminGuard implements CanActivate {
 }
 
 export const CurrentUser = createParamDecorator(
-  (_data: unknown, ctx: ExecutionContext): AuthPayload => {
+  (_data: unknown, ctx: ExecutionContext): AuthPayload | undefined => {
     const req = ctx.switchToHttp().getRequest<AuthenticatedRequest>();
-    if (!req.user) {
-      throw new UnauthorizedException('Usuario no autenticado');
-    }
     return req.user;
   },
 );

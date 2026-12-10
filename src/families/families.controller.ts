@@ -13,7 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
-import { AdminGuard, AuthGuard, CurrentUser, OptionalAuthGuard } from '../auth/auth.guard.js';
+import { AdminGuard, AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
 import { familyGroups, members } from '../db/schema.js';
@@ -41,8 +41,8 @@ export class FamiliesController {
   }
 
   @Get()
-  @UseGuards(OptionalAuthGuard)
-  async listFamilies(@CurrentUser() user?: AuthPayload) {
+  @UseGuards(AuthGuard)
+  async listFamilies(@CurrentUser() user: AuthPayload) {
     const families = await this.dbService.db
       .select()
       .from(familyGroups)
@@ -53,7 +53,7 @@ export class FamiliesController {
       .from(members)
       .orderBy(asc(members.createdAt));
 
-    const isAdmin = Boolean(user?.isAdmin);
+    const isAdmin = user.isAdmin;
 
     return families.map((f) => ({
       id: f.id,
@@ -110,8 +110,8 @@ export class FamiliesController {
       .values({
         name,
         alias,
-        avatarEmoji: body.avatarEmoji?.trim() || '🎄',
-        accentColor: body.accentColor?.trim() || '#c81e32',
+        avatarEmoji: body.avatarEmoji?.trim() || 'pine',
+        accentColor: body.accentColor?.trim() || '#e11d38',
         pin,
       })
       .returning();

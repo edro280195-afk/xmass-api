@@ -168,6 +168,11 @@ export class ExpensesController {
       if (m) paidByFamilyId = m.familyGroupId;
     }
 
+    // Solo el organizador puede anotar gastos a nombre de otra familia.
+    if (!user.isAdmin && paidByFamilyId !== user.familyGroupId) {
+      throw new ForbiddenException('Solo puedes anotar gastos de tu propia familia');
+    }
+
     const [created] = await this.dbService.db
       .insert(expenses)
       .values({

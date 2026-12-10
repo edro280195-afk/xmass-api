@@ -11,6 +11,7 @@
 .env.*
 !.env.example
 *neondb*
+*spotify*
 *.secret
 
 # Logs

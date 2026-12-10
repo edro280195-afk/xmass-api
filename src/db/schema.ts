@@ -7,6 +7,8 @@ import {
   jsonb,
   uniqueIndex,
   uuid,
+  integer,
+  index,
 } from 'drizzle-orm/pg-core';
 
 export interface ItineraryItem {
@@ -37,6 +39,8 @@ export const eventConfig = pgTable('event_config', {
   spotifyAccessToken: text('spotify_access_token'),
   spotifyRefreshToken: text('spotify_refresh_token'),
   spotifyTokenExpiresAt: timestamp('spotify_token_expires_at', { withTimezone: true }),
+  inviteCode: text('invite_code'), // Código que se comparte por WhatsApp para poder entrar
+  heroPhotoId: uuid('hero_photo_id'), // Foto del álbum que se usa como portada del inicio
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -209,4 +213,22 @@ export const playlistTrackVotes = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [uniqueIndex('playlist_votes_unique_idx').on(table.trackId, table.memberId)],
+);
+
+export const photos = pgTable(
+  'photos',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    uploadedByMemberId: uuid('uploaded_by_member_id').references(() => members.id, {
+      onDelete: 'set null',
+    }),
+    caption: text('caption').notNull().default(''),
+    mimeType: text('mime_type').notNull(),
+    imageData: text('image_data').notNull(), // base64, ya reducida en el celular antes de subirla
+    thumbData: text('thumb_data').notNull(), // base64, miniatura para la cuadrícula
+    width: integer('width').notNull().default(0),
+    height: integer('height').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('photos_created_at_idx').on(table.createdAt)],
 );

@@ -3,25 +3,26 @@ import { Injectable } from '@nestjs/common';
 export interface AliasSuggestion {
   alias: string;
   emoji: string;
+  emblem: string;
   accentColor: string;
 }
 
 const MASC_NOUNS = [
-  { label: 'Los Elfos', emoji: '🧝' },
-  { label: 'Los Renos', emoji: '🦌' },
-  { label: 'Los Duendes', emoji: '🎄' },
-  { label: 'Los Pastores', emoji: '⭐' },
-  { label: 'Los Pingüinos', emoji: '🐧' },
-  { label: 'Los Reyes', emoji: '👑' },
-  { label: 'Los Muéganos', emoji: '🍬' },
-  { label: 'Los Cascanueces', emoji: '🥁' },
-  { label: 'Los Muñecos de Nieve', emoji: '⛄' },
-  { label: 'Los Osos Polares', emoji: '🐻‍❄️' },
-  { label: 'Los Ángeles', emoji: '👼' },
-  { label: 'Los Trineos', emoji: '🛷' },
-  { label: 'Los Guardianes', emoji: '🛡️' },
-  { label: 'Los Maestros', emoji: '✨' },
-  { label: 'Los Cómplices', emoji: '🎁' },
+  { label: 'Los Elfos', emblem: 'spark' },
+  { label: 'Los Renos', emblem: 'compass' },
+  { label: 'Los Duendes', emblem: 'pine' },
+  { label: 'Los Pastores', emblem: 'star' },
+  { label: 'Los Pingüinos', emblem: 'snowflake' },
+  { label: 'Los Reyes', emblem: 'crown' },
+  { label: 'Los Muéganos', emblem: 'gift' },
+  { label: 'Los Cascanueces', emblem: 'bell' },
+  { label: 'Los Muñecos de Nieve', emblem: 'snowflake' },
+  { label: 'Los Osos Polares', emblem: 'snowflake' },
+  { label: 'Los Ángeles', emblem: 'star' },
+  { label: 'Los Trineos', emblem: 'compass' },
+  { label: 'Los Guardianes', emblem: 'crown' },
+  { label: 'Los Maestros', emblem: 'spark' },
+  { label: 'Los Cómplices', emblem: 'gift' },
 ];
 
 const MASC_ADJECTIVES = [
@@ -48,14 +49,14 @@ const MASC_ADJECTIVES = [
 ];
 
 const FEM_NOUNS = [
-  { label: 'La Brigada', emoji: '🎅' },
-  { label: 'La Pandilla', emoji: '🎉' },
-  { label: 'La Banda', emoji: '🎶' },
-  { label: 'La Tropa', emoji: '🦌' },
-  { label: 'Las Estrellas', emoji: '🌟' },
-  { label: 'Las Esferas', emoji: '🔴' },
-  { label: 'Las Lucecitas', emoji: '💡' },
-  { label: 'Las Galletas', emoji: '🍪' },
+  { label: 'La Brigada', emblem: 'crown' },
+  { label: 'La Pandilla', emblem: 'spark' },
+  { label: 'La Banda', emblem: 'bell' },
+  { label: 'La Tropa', emblem: 'compass' },
+  { label: 'Las Estrellas', emblem: 'star' },
+  { label: 'Las Esferas', emblem: 'snowflake' },
+  { label: 'Las Lucecitas', emblem: 'spark' },
+  { label: 'Las Galletas', emblem: 'gift' },
 ];
 
 const FEM_ADJECTIVES_SINGULAR = [
@@ -86,30 +87,30 @@ const FEM_ADJECTIVES_PLURAL = [
   'del Polo Norte',
 ];
 
-const CURATED_FAVORITES: Array<{ alias: string; emoji: string }> = [
-  { alias: 'Los Elfos Bailarines', emoji: '🧝' },
-  { alias: 'Los Reyes del Recalentado', emoji: '🍲' },
-  { alias: 'Los Duendes del Ponche', emoji: '☕' },
-  { alias: 'La Brigada de la Piñata', emoji: '🪅' },
-  { alias: 'Los Renos con Ritmo', emoji: '🦌' },
-  { alias: 'Los Maestros del Buñuelo', emoji: '🍩' },
-  { alias: 'La Pandilla del Tupper', emoji: '🥡' },
-  { alias: 'Los Pastores Desvelados', emoji: '⭐' },
-  { alias: 'Los Pingüinos Fiesteros', emoji: '🐧' },
-  { alias: 'Las Galletas de Jengibre', emoji: '🍪' },
-  { alias: 'Los Cómplices de Santa', emoji: '🎅' },
-  { alias: 'La Banda del Villancico', emoji: '🎶' },
+const CURATED_FAVORITES: Array<{ alias: string; emblem: string }> = [
+  { alias: 'Los Elfos Bailarines', emblem: 'spark' },
+  { alias: 'Los Reyes del Recalentado', emblem: 'crown' },
+  { alias: 'Los Duendes del Ponche', emblem: 'pine' },
+  { alias: 'La Brigada de la Piñata', emblem: 'bell' },
+  { alias: 'Los Osos del Polo Norte', emblem: 'snowflake' },
+  { alias: 'Los Renos con Ritmo', emblem: 'compass' },
+  { alias: 'Los Maestros del Buñuelo', emblem: 'star' },
+  { alias: 'La Pandilla del Tupper', emblem: 'gift' },
+  { alias: 'Los Pastores Desvelados', emblem: 'star' },
+  { alias: 'Los Pingüinos Fiesteros', emblem: 'snowflake' },
+  { alias: 'Los Cómplices de Santa', emblem: 'gift' },
+  { alias: 'La Banda del Villancico', emblem: 'bell' },
 ];
 
 const ACCENT_COLORS = [
-  '#c81e32', // Crimson Christmas Red
-  '#166534', // Pine Forest Green
-  '#b45309', // Warm Gold / Gingerbread
+  '#e11d38', // Holiday Scarf Crimson
+  '#0284c7', // Glacier Sky Blue
+  '#2563eb', // Polar Cobalt
+  '#0891b2', // Arctic Cyan
+  '#be123c', // Berry Ruby
+  '#1d4ed8', // Midnight Sapphire
+  '#4f46e5', // Aurora Indigo
   '#0f766e', // Winter Teal
-  '#9f1239', // Cranberry
-  '#1d4ed8', // Midnight Winter Blue
-  '#7e22ce', // Festive Plum
-  '#c2410c', // Cinnamon Spice
 ];
 
 @Injectable()
@@ -119,22 +120,22 @@ export class AliasGeneratorService {
     const results: AliasSuggestion[] = [];
     const seen = new Set<string>();
 
-    const pushIfUnique = (alias: string, emoji: string) => {
+    const pushIfUnique = (alias: string, emblem: string) => {
       const key = alias.toLowerCase();
       if (taken.has(key) || seen.has(key)) return false;
       seen.add(key);
       results.push({
         alias,
-        emoji,
+        emoji: emblem,
+        emblem,
         accentColor: ACCENT_COLORS[Math.floor(Math.random() * ACCENT_COLORS.length)],
       });
       return true;
     };
 
-    // Mix 1-2 curated favorites with dynamic combinations
     const shuffledCurated = [...CURATED_FAVORITES].sort(() => Math.random() - 0.5);
     for (const item of shuffledCurated.slice(0, Math.min(2, count))) {
-      pushIfUnique(item.alias, item.emoji);
+      pushIfUnique(item.alias, item.emblem);
     }
 
     let attempts = 0;
@@ -144,13 +145,13 @@ export class AliasGeneratorService {
       if (roll < 0.65) {
         const noun = MASC_NOUNS[Math.floor(Math.random() * MASC_NOUNS.length)];
         const adj = MASC_ADJECTIVES[Math.floor(Math.random() * MASC_ADJECTIVES.length)];
-        pushIfUnique(`${noun.label} ${adj}`, noun.emoji);
+        pushIfUnique(`${noun.label} ${adj}`, noun.emblem);
       } else {
         const noun = FEM_NOUNS[Math.floor(Math.random() * FEM_NOUNS.length)];
         const isPlural = noun.label.startsWith('Las ');
         const pool = isPlural ? FEM_ADJECTIVES_PLURAL : FEM_ADJECTIVES_SINGULAR;
         const adj = pool[Math.floor(Math.random() * pool.length)];
-        pushIfUnique(`${noun.label} ${adj}`, noun.emoji);
+        pushIfUnique(`${noun.label} ${adj}`, noun.emblem);
       }
     }
 

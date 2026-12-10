@@ -16,7 +16,7 @@ import {
 import { and, desc, eq } from 'drizzle-orm';
 import type { Response } from 'express';
 import { AdminGuard, AuthGuard, CurrentUser } from '../auth/auth.guard.js';
-import type { AuthPayload } from '../auth/token.service.js';
+import { type AuthPayload, TokenService } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
 import {
   eventConfig,
@@ -32,6 +32,7 @@ export class PlaylistController {
   constructor(
     private readonly dbService: DatabaseService,
     private readonly spotifyService: SpotifyService,
+    private readonly tokenService: TokenService,
   ) {}
 
   @Get()
@@ -175,7 +176,8 @@ export class PlaylistController {
   @Get('spotify/auth-url')
   @UseGuards(AuthGuard, AdminGuard)
   getSpotifyAuthUrl() {
-    const state = `xmass-${Date.now()}`;
+    const issuedAt = String(Date.now());
+    const state = `${issuedAt}.${this.tokenService.signResource(`spotify:${issuedAt}`)}`;
     return { url: this.spotifyService.buildAuthUrl(state) };
   }
 
@@ -183,10 +185,12 @@ export class PlaylistController {
   async spotifyCallback(
     @Query('code') code: string | undefined,
     @Query('error') error: string | undefined,
+    @Query('state') state: string | undefined,
     @Res() res: Response,
   ) {
     const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:4200').replace(/\/$/, '');
-    if (error || !code) {
+    // Solo se acepta la respuesta de una autorización que inició el organizador.
+    if (error || !code || !this.isValidSpotifyState(state)) {
       res.redirect(`${frontendUrl}/playlist?spotify=cancelled`);
       return;
     }
@@ -266,5 +270,15 @@ export class PlaylistController {
       .where(eq(eventConfig.id, 'navidad-2026'));
 
     return { playlistId, playlistUrl: raw || null };
+  }
+
+  private isValidSpotifyState(state: string | undefined): boolean {
+    const [issuedAt, signature] = (state ?? '').split('.');
+    const age = Date.now() - Number(issuedAt);
+    return (
+      age >= 0 &&
+      age < 15 * 60 * 1000 &&
+      this.tokenService.verifyResource(`spotify:${issuedAt}`, signature)
+    );
   }
 }

@@ -8,6 +8,7 @@ import { DatabaseModule } from './db/database.module.js';
 import { EventModule } from './event/event.module.js';
 import { ExpensesModule } from './expenses/expenses.module.js';
 import { FamiliesModule } from './families/families.module.js';
+import { PhotosModule } from './photos/photos.module.js';
 import { PlaylistModule } from './playlist/playlist.module.js';
 import { SecretSantaModule } from './secret-santa/secret-santa.module.js';
 import { ShoppingModule } from './shopping/shopping.module.js';
@@ -24,6 +25,7 @@ import { ShoppingModule } from './shopping/shopping.module.js';
     ExpensesModule,
     SecretSantaModule,
     PlaylistModule,
+    PhotosModule,
   ],
   controllers: [AppController],
   providers: [AppService],
