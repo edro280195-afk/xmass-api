@@ -18,24 +18,29 @@ export interface Visitor {
  * Entre la familia y este servidor hay intermediarios (medido en producción):
  * - `cf-connecting-ip` lo escribe Cloudflare, la entrada de Render, y rechaza
  *   las peticiones que ya lo traen puesto. Esa es la puerta.
- * - `x-forwarded-for` es la lista de por dónde pasó la visita. Justo antes de la
- *   puerta va quien la usó: por la web, la familia, anotada por Vercel.
+ * - `x-vercel-proxied-for` lo escribe Vercel con la dirección de la familia y
+ *   pisa lo que venga de fuera. `x-forwarded-for` y `x-vercel-forwarded-for` no
+ *   sirven para esto: la mitad de las veces dejan pasar lo que uno invente.
+ * - Si Vercel dejara de mandarlo, la familia es quien va justo antes de la
+ *   puerta en `x-forwarded-for`.
  *
- * Quien llame directo al servidor sí puede inventar esa parte de la lista, y por
- * eso cada freno cuenta además por `origin`. No se usa `x-vercel-forwarded-for`
- * porque en producción a veces deja pasar uno inventado.
+ * Quien llame directo al servidor sí puede inventar esos datos, y por eso cada
+ * freno cuenta además por `origin`.
  */
 export function identifyVisitor(headers: IncomingHttpHeaders, fallbackIp?: string): Visitor {
   const origin =
     addressKey(String(headers['cf-connecting-ip'] ?? '')) ??
     addressKey(fallbackIp ?? '') ??
     'desconocido';
+
+  const reported = addressKey(String(headers['x-vercel-proxied-for'] ?? '').split(',')[0]);
   const path = String(headers['x-forwarded-for'] ?? '')
     .split(',')
     .map(addressKey);
   const door = path.lastIndexOf(origin);
-  const client = (door > 0 ? path[door - 1] : null) ?? origin;
-  return { client, origin };
+  const beforeDoor = door > 0 ? path[door - 1] : null;
+
+  return { client: reported ?? beforeDoor ?? origin, origin };
 }
 
 export const CurrentVisitor = createParamDecorator(

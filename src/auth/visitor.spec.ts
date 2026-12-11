@@ -8,10 +8,11 @@ const RENDER = '192.0.2.200';
 const INVENTED = '203.0.113.77';
 
 /** Familia, Vercel y la entrada de Render. */
-const throughWeb = (house: string, vercel: string, invented: string[] = []) =>
+const throughWeb = (house: string, vercel: string) =>
   identifyVisitor(
     {
-      'x-forwarded-for': [...invented, house, vercel, RENDER].join(', '),
+      'x-vercel-proxied-for': house,
+      'x-forwarded-for': [house, vercel, RENDER].join(', '),
       'cf-connecting-ip': vercel,
     },
     vercel,
@@ -38,14 +39,22 @@ describe('identifyVisitor', () => {
   });
 
   it('por la web nadie puede hacerse pasar por otra casa', () => {
-    expect(throughWeb(HOUSE, VERCEL_A, [INVENTED]).client).toBe(HOUSE);
-    expect(
-      identifyVisitor({
-        'x-forwarded-for': [HOUSE, VERCEL_A, RENDER].join(', '),
-        'x-vercel-forwarded-for': INVENTED,
-        'cf-connecting-ip': VERCEL_A,
-      }).client,
-    ).toBe(HOUSE);
+    // Visto en producción: Vercel a veces deja pasar la ruta y su otro dato inventados.
+    const visitor = identifyVisitor({
+      'x-vercel-proxied-for': HOUSE,
+      'x-forwarded-for': [INVENTED, INVENTED, VERCEL_A, RENDER].join(', '),
+      'x-vercel-forwarded-for': INVENTED,
+      'cf-connecting-ip': VERCEL_A,
+    });
+    expect(visitor.client).toBe(HOUSE);
+  });
+
+  it('si Vercel deja de avisar quién es, lo saca de la ruta', () => {
+    const visitor = identifyVisitor({
+      'x-forwarded-for': [HOUSE, VERCEL_A, RENDER].join(', '),
+      'cf-connecting-ip': VERCEL_A,
+    });
+    expect(visitor.client).toBe(HOUSE);
   });
 
   it('directo al servidor reconoce la conexión', () => {
