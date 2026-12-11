@@ -5,7 +5,6 @@ import {
   Controller,
   Get,
   Headers,
-  Ip,
   NotFoundException,
   Patch,
   Post,
@@ -22,13 +21,18 @@ import { generateInviteCode } from './invite-code.js';
 import { InviteService } from './invite.service.js';
 import { RateLimitService } from './rate-limit.service.js';
 import { type AuthPayload, TokenService } from './token.service.js';
+import { CurrentVisitor, type Visitor } from './visitor.js';
 
 const MAX_PIN_FAILURES_PER_FAMILY = 6;
 const MAX_PIN_FAILURES_PER_CLIENT = 30;
 const MAX_FAMILIES_PER_EVENT = 40;
-// Frenos contra abusos. Son holgados porque muchas casas comparten IP.
-const MAX_NEW_EVENTS_PER_CLIENT = 10;
-const MAX_NEW_EVENTS_OVERALL = 200;
+// Frenos contra abusos, cada diez minutos. "Client" es cada celular o casa;
+// "origin" es la puerta de entrada, y por la de la web pasan muchas familias.
+// Son holgados porque las compañías de celular reparten una IP entre varias casas.
+const MAX_PIN_FAILURES_PER_ORIGIN = 300;
+const MAX_NEW_EVENTS_PER_CLIENT = 20;
+const MAX_NEW_EVENTS_PER_ORIGIN = 150;
+const MAX_NEW_EVENTS_OVERALL = 600;
 
 const DEFAULT_EVENT_DATE = '2026-12-24T20:00:00-06:00';
 
@@ -51,7 +55,7 @@ export class AuthController {
   @Post('create-event')
   async createEvent(
     @Body() body: FamilyFormBody & { title?: string; eventDate?: string },
-    @Ip() ip: string,
+    @CurrentVisitor() visitor: Visitor,
   ) {
     const form = parseFamilyForm(body);
     const title = cleanText(body.title, 60) || 'Navidad en familia';
@@ -60,7 +64,8 @@ export class AuthController {
       throw new BadRequestException('Revisa la fecha de la celebración');
     }
 
-    this.rateLimit.consume(`new-event:${ip}`, MAX_NEW_EVENTS_PER_CLIENT);
+    this.rateLimit.consume(`new-event:${visitor.client}`, MAX_NEW_EVENTS_PER_CLIENT);
+    this.rateLimit.consume(`new-event-origin:${visitor.origin}`, MAX_NEW_EVENTS_PER_ORIGIN);
     this.rateLimit.consume('new-event:all', MAX_NEW_EVENTS_OVERALL);
 
     const eventId = crypto.randomUUID();
@@ -79,9 +84,9 @@ export class AuthController {
   @Get('families')
   async listFamiliesForLogin(
     @Headers('x-invite-code') inviteCode: string | undefined,
-    @Ip() ip: string,
+    @CurrentVisitor() visitor: Visitor,
   ) {
-    const event = await this.inviteService.resolve(inviteCode, ip);
+    const event = await this.inviteService.resolve(inviteCode, visitor);
 
     const [families, people] = await Promise.all([
       this.dbService.db
@@ -121,9 +126,9 @@ export class AuthController {
   async registerFamily(
     @Body() body: FamilyFormBody,
     @Headers('x-invite-code') inviteCode: string | undefined,
-    @Ip() ip: string,
+    @CurrentVisitor() visitor: Visitor,
   ) {
-    const event = await this.inviteService.resolve(inviteCode, ip);
+    const event = await this.inviteService.resolve(inviteCode, visitor);
     const form = parseFamilyForm(body);
 
     const existing = await this.dbService.db
@@ -157,9 +162,9 @@ export class AuthController {
   async login(
     @Body() body: { memberId?: string; pin?: string },
     @Headers('x-invite-code') inviteCode: string | undefined,
-    @Ip() ip: string,
+    @CurrentVisitor() visitor: Visitor,
   ) {
-    const event = await this.inviteService.resolve(inviteCode, ip);
+    const event = await this.inviteService.resolve(inviteCode, visitor);
 
     const memberId = body.memberId?.trim();
     const pin = body.pin?.trim();
@@ -191,9 +196,11 @@ export class AuthController {
     }
 
     const familyKey = `pin:${family.id}`;
-    const clientKey = `pin-client:${ip}`;
+    const clientKey = `pin-client:${visitor.client}`;
+    const originKey = `pin-origin:${visitor.origin}`;
     this.rateLimit.assertAllowed(familyKey, MAX_PIN_FAILURES_PER_FAMILY);
     this.rateLimit.assertAllowed(clientKey, MAX_PIN_FAILURES_PER_CLIENT);
+    this.rateLimit.assertAllowed(originKey, MAX_PIN_FAILURES_PER_ORIGIN);
 
     let pinJustCreated = false;
     const isGlobalMode = event.pinMode === 'GLOBAL';
@@ -214,6 +221,7 @@ export class AuthController {
     } else if (expectedPin !== pin) {
       this.rateLimit.registerFailure(familyKey);
       this.rateLimit.registerFailure(clientKey);
+      this.rateLimit.registerFailure(originKey);
       throw new UnauthorizedException(
         'PIN incorrecto. Si lo olvidaste, pídeselo al organizador.',
       );

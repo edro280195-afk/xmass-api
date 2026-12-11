@@ -6,7 +6,7 @@ interface AttemptWindow {
 }
 
 const WINDOW_MS = 10 * 60 * 1000;
-const MAX_TRACKED_KEYS = 5000;
+const MAX_TRACKED_KEYS = 20000;
 
 /**
  * Límite de intentos fallidos en memoria. Evita que alguien adivine un PIN

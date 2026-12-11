@@ -61,6 +61,10 @@ function buildController(rows: Map<unknown, unknown[]>) {
   return { controller, invite, inserted: database.inserted };
 }
 
+const visitor = { client: '10.0.0.1', origin: '10.0.0.1' };
+
+const isTooMany = (err: unknown) => err instanceof HttpException && err.getStatus() === 429;
+
 const newFamily = {
   name: 'Familia Nueva',
   alias: 'Los Nuevos',
@@ -78,21 +82,19 @@ describe('AuthController', () => {
   it('bloquea después de seis PIN incorrectos, incluso si luego aciertan', async () => {
     const { controller } = buildController(loginRows);
     const attempt = (pin: string) =>
-      controller.login({ memberId: 'm1', pin }, 'CODIGO', '10.0.0.1');
+      controller.login({ memberId: 'm1', pin }, 'CODIGO', visitor);
 
     for (let i = 0; i < 6; i++) {
       await expect(attempt('0000')).rejects.toBeInstanceOf(UnauthorizedException);
     }
-    await expect(attempt('1234')).rejects.toSatisfy(
-      (err: unknown) => err instanceof HttpException && err.getStatus() === 429,
-    );
+    await expect(attempt('1234')).rejects.toSatisfy(isTooMany);
   });
 
   it('no deja entrar si el código de invitación falla', async () => {
     const { controller, invite } = buildController(loginRows);
     invite.resolve.mockRejectedValueOnce(new UnauthorizedException('sin código'));
     await expect(
-      controller.login({ memberId: 'm1', pin: '1234' }, undefined, '10.0.0.1'),
+      controller.login({ memberId: 'm1', pin: '1234' }, undefined, visitor),
     ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
@@ -101,7 +103,7 @@ describe('AuthController', () => {
 
     const session = await controller.createEvent(
       { ...newFamily, title: 'Navidad de los Nuevos' },
-      '10.0.0.1',
+      visitor,
     );
 
     expect(session.inviteCode).toMatch(/^[A-Z2-9]{8}$/);
@@ -112,10 +114,32 @@ describe('AuthController', () => {
     expect(inserted.slice(1).every((row) => row['eventId'] === eventId)).toBe(true);
   });
 
+  it('una casa que llega al límite no frena a las demás que entran por la misma puerta', async () => {
+    const { controller } = buildController(new Map());
+    const create = (client: string) =>
+      controller.createEvent(newFamily, { client, origin: 'puerta-de-la-web' });
+
+    for (let i = 0; i < 20; i++) await create('casa-a');
+
+    await expect(create('casa-a')).rejects.toSatisfy(isTooMany);
+    await expect(create('casa-b')).resolves.toHaveProperty('inviteCode');
+  });
+
+  it('inventar una dirección distinta cada vez no salta el freno', async () => {
+    const { controller } = buildController(new Map());
+    const create = (client: string, origin: string) =>
+      controller.createEvent(newFamily, { client, origin });
+
+    for (let i = 0; i < 150; i++) await create(`inventada-${i}`, 'abusador');
+
+    await expect(create('inventada-nueva', 'abusador')).rejects.toSatisfy(isTooMany);
+    await expect(create('otra-casa', 'otra-puerta')).resolves.toHaveProperty('inviteCode');
+  });
+
   it('una casa que se suma no confirma asistencia ni queda como organizadora', async () => {
     const { controller, inserted } = buildController(new Map([[familyGroups, [family]]]));
 
-    await controller.registerFamily(newFamily, 'CODIGO', '10.0.0.1');
+    await controller.registerFamily(newFamily, 'CODIGO', visitor);
 
     const people = inserted.filter((row) => 'fullName' in row);
     expect(people.map((p) => p['rsvpStatus'])).toEqual(['PENDING', 'PENDING']);
