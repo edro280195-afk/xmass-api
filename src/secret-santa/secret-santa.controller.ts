@@ -23,6 +23,8 @@ import {
   wishlistItems,
 } from '../db/schema.js';
 import { findEvent } from '../event/find-event.js';
+import { drawMessage } from '../notifications/messages.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { toWishView, WISH_COLUMNS } from '../wishlist/wish-view.js';
 import { drawWithFewestSameHome, solveSecretSanta } from './draw.js';
 
@@ -37,6 +39,7 @@ export class SecretSantaController {
   constructor(
     private readonly dbService: DatabaseService,
     private readonly tokenService: TokenService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   @Get()
@@ -265,6 +268,8 @@ export class SecretSantaController {
         .set({ secretSantaLocked: true, updatedAt: new Date() })
         .where(eq(eventConfig.id, user.eventId));
     });
+
+    void this.notifications.announce(user.eventId, drawMessage(), user.memberId);
 
     return {
       drawn: true,

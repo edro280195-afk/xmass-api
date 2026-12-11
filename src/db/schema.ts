@@ -309,3 +309,31 @@ export const photos = pgTable(
     index('photos_event_id_idx').on(table.eventId),
   ],
 );
+
+/** Los celulares que pidieron recibir avisos. */
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    eventId: eventId(),
+    memberId: uuid('member_id')
+      .notNull()
+      .references(() => members.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    // Chistes, datos y cuenta regresiva.
+    wantsFun: boolean('wants_fun').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('push_subscriptions_endpoint_idx').on(table.endpoint),
+    index('push_subscriptions_event_id_idx').on(table.eventId),
+  ],
+);
+
+/** Lo que el servidor genera solo y debe recordar: las llaves de los avisos. */
+export const appSettings = pgTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+});

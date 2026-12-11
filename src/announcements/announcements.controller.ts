@@ -16,11 +16,16 @@ import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
 import { announcements, familyGroups, members } from '../db/schema.js';
+import { announcementMessage } from '../notifications/messages.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 
 @Controller('announcements')
 @UseGuards(AuthGuard)
 export class AnnouncementsController {
-  constructor(private readonly dbService: DatabaseService) {}
+  constructor(
+    private readonly dbService: DatabaseService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   @Get()
   async list(@CurrentUser() user: AuthPayload) {
@@ -74,6 +79,11 @@ export class AnnouncementsController {
       })
       .returning();
 
+    void this.notifications.announce(
+      user.eventId,
+      announcementMessage(title, content),
+      user.memberId,
+    );
     return created;
   }
 

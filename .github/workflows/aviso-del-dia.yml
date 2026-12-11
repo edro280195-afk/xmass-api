@@ -1,0 +1,18 @@
+name: Aviso sorpresa del día
+
+# Despierta al servidor para que mande el chiste, dato o cuenta regresiva del día.
+# El servidor decide a qué hora toca y lo manda una sola vez.
+on:
+  schedule:
+    # Cada hora entre las 11 a.m. y las 7 p.m. de Nuevo Laredo (en UTC).
+    - cron: '7 17-23,0-1 * 11,12 *'
+  workflow_dispatch:
+
+jobs:
+  avisar:
+    runs-on: ubuntu-latest
+    steps:
+      - run: >
+          curl --fail --silent --show-error --max-time 120
+          --retry 3 --retry-delay 30 --retry-all-errors
+          -X POST https://xmass-api.onrender.com/api/notifications/tick

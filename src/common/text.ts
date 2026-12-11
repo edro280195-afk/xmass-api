@@ -16,3 +16,11 @@ export function cleanHttpsUrl(value: unknown, maxLength = 2000): string {
     return '';
   }
 }
+
+const FAMILY_TITLES = /^(abuel[oa]|t[ií][oa]|do[ñn]a?|pap[aá]|mam[aá]|don)$/i;
+
+/** "Marta López" es "Marta", pero "Abuela Lupe" se queda completa. */
+export function shortName(fullName: string): string {
+  const [first = '', second = ''] = fullName.trim().split(/\s+/);
+  return second && FAMILY_TITLES.test(first) ? `${first} ${second}` : first;
+}

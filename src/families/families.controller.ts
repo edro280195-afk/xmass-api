@@ -18,6 +18,7 @@ import type { AuthPayload } from '../auth/token.service.js';
 import { cleanText } from '../common/text.js';
 import { DatabaseService } from '../db/database.service.js';
 import { familyGroups, members } from '../db/schema.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { CloudPhotoStorage } from '../photos/cloud-storage.js';
 import { removeWishPhotos } from '../wishlist/wish-photos.js';
 import { AliasGeneratorService } from './alias-generator.service.js';
@@ -28,6 +29,7 @@ export class FamiliesController {
     private readonly dbService: DatabaseService,
     private readonly aliasGenerator: AliasGeneratorService,
     private readonly cloud: CloudPhotoStorage,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /** Ideas de apodo. No necesita sesión porque se usa al registrarse. */
@@ -279,6 +281,10 @@ export class FamiliesController {
       .where(and(eq(members.id, memberId), eq(members.eventId, user.eventId)))
       .returning();
 
+    const answer = updates.rsvpStatus;
+    if (answer && answer !== target.rsvpStatus && answer !== 'PENDING') {
+      this.notifications.attendanceChanged(user, answer === 'CONFIRMED', target.fullName);
+    }
     return updated;
   }
 

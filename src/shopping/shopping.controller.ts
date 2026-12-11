@@ -14,16 +14,22 @@ import {
 import { and, asc, eq } from 'drizzle-orm';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
+import { cleanText } from '../common/text.js';
 import { DatabaseService } from '../db/database.service.js';
 import { familyGroups, members, shoppingItems } from '../db/schema.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 
 const VALID_CATEGORIES = ['CENA', 'BEBIDAS', 'POSTRES', 'DESECHABLES', 'DECORACION', 'OTROS'];
 const VALID_STATUSES = ['PENDING', 'CLAIMED', 'PURCHASED'];
+const MAX_AT_ONCE = 40;
 
 @Controller('shopping')
 @UseGuards(AuthGuard)
 export class ShoppingController {
-  constructor(private readonly dbService: DatabaseService) {}
+  constructor(
+    private readonly dbService: DatabaseService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   @Get()
   async list(@CurrentUser() user: AuthPayload) {
@@ -105,7 +111,41 @@ export class ShoppingController {
       })
       .returning();
 
+    this.notifications.shoppingChanged(user, 'added', title);
     return created;
+  }
+
+  /** Varias cosas de un jalón: al escribirlas con comas o pegar una lista. */
+  @Post('bulk')
+  async createMany(
+    @CurrentUser() user: AuthPayload,
+    @Body() body: { items?: Array<{ title?: unknown; quantity?: unknown; category?: unknown }> },
+  ) {
+    const received = Array.isArray(body.items) ? body.items.slice(0, MAX_AT_ONCE) : [];
+    const now = Date.now();
+    const values = received.flatMap((item, index) => {
+      const title = cleanText(item?.title, 80);
+      if (!title) return [];
+      const category = cleanText(item.category, 20);
+      return [
+        {
+          eventId: user.eventId,
+          title,
+          category: VALID_CATEGORIES.includes(category) ? category : 'OTROS',
+          quantity: cleanText(item.quantity, 40) || '1',
+          createdByMemberId: user.memberId,
+          // Un milisegundo de diferencia para que conserven el orden en que se escribieron.
+          createdAt: new Date(now + index),
+        },
+      ];
+    });
+    if (values.length === 0) throw new BadRequestException('Escribe qué hace falta');
+
+    await this.dbService.db.insert(shoppingItems).values(values);
+    for (const { title } of values) {
+      this.notifications.shoppingChanged(user, 'added', title);
+    }
+    return { added: values.length };
   }
 
   @Patch(':id')
@@ -169,6 +209,14 @@ export class ShoppingController {
       .where(eq(shoppingItems.id, id))
       .returning();
 
+    // Solo se avisa cuando de verdad cambió quién lo lleva.
+    if (body.action === 'CLAIM_SELF' || body.action === 'CLAIM_FAMILY') {
+      this.notifications.shoppingChanged(user, 'claimed', updated.title);
+    } else if (body.action === 'UNCLAIM' && existing.status !== 'PENDING') {
+      this.notifications.shoppingChanged(user, 'released', updated.title);
+    } else if (body.action === 'MARK_PURCHASED' && existing.status !== 'PURCHASED') {
+      this.notifications.shoppingChanged(user, 'bought', updated.title);
+    }
     return updated;
   }
 

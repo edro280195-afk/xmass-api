@@ -8,6 +8,7 @@ import { DatabaseModule } from './db/database.module.js';
 import { EventModule } from './event/event.module.js';
 import { ExpensesModule } from './expenses/expenses.module.js';
 import { FamiliesModule } from './families/families.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 import { PhotosModule } from './photos/photos.module.js';
 import { StorageModule } from './photos/storage.module.js';
 import { PlaylistModule } from './playlist/playlist.module.js';
@@ -20,6 +21,7 @@ import { WishlistModule } from './wishlist/wishlist.module.js';
     DatabaseModule,
     AuthModule,
     StorageModule,
+    NotificationsModule,
     EventModule,
     FamiliesModule,
     AnnouncementsModule,

@@ -248,6 +248,29 @@ async function createWishlist(query: RunQuery): Promise<void> {
   await query(`UPDATE members SET wishlist = '[]'::jsonb WHERE jsonb_array_length(wishlist) > 0`);
 }
 
+async function createNotifications(query: RunQuery): Promise<void> {
+  await query(`CREATE TABLE IF NOT EXISTS push_subscriptions (
+    ${ID},
+    event_id text NOT NULL REFERENCES event_config(id) ON DELETE CASCADE,
+    member_id uuid NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+    endpoint text NOT NULL,
+    p256dh text NOT NULL,
+    auth text NOT NULL,
+    wants_fun boolean DEFAULT true NOT NULL,
+    ${CREATED_AT}
+  )`);
+  await query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS push_subscriptions_endpoint_idx ON push_subscriptions (endpoint)`,
+  );
+  await query(
+    `CREATE INDEX IF NOT EXISTS push_subscriptions_event_id_idx ON push_subscriptions (event_id)`,
+  );
+  await query(`CREATE TABLE IF NOT EXISTS app_settings (
+    key text PRIMARY KEY NOT NULL,
+    value text NOT NULL
+  )`);
+}
+
 async function assignInviteCodes(query: RunQuery): Promise<number> {
   const { rows } = await query(
     `SELECT id FROM event_config WHERE invite_code IS NULL OR invite_code = ''`,
@@ -269,5 +292,6 @@ export async function runMigrations(query: RunQuery): Promise<{ newInviteCodes: 
   for (const statement of COLUMN_UPGRADES) await query(statement);
   await addTenantColumns(query);
   await createWishlist(query);
+  await createNotifications(query);
   return { newInviteCodes: await assignInviteCodes(query) };
 }
