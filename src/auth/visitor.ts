@@ -17,14 +17,24 @@ export interface Visitor {
 /**
  * Entre la familia y este servidor hay intermediarios (medido en producción):
  * - `cf-connecting-ip` lo escribe Cloudflare, la entrada de Render, y rechaza
- *   las peticiones que ya lo traen puesto.
- * - `x-vercel-forwarded-for` lo escribe Vercel con la dirección de la familia.
- *   Quien llame directo al servidor sí lo puede inventar, y por eso cada freno
- *   cuenta además por `origin`.
+ *   las peticiones que ya lo traen puesto. Esa es la puerta.
+ * - `x-forwarded-for` es la lista de por dónde pasó la visita. Justo antes de la
+ *   puerta va quien la usó: por la web, la familia, anotada por Vercel.
+ *
+ * Quien llame directo al servidor sí puede inventar esa parte de la lista, y por
+ * eso cada freno cuenta además por `origin`. No se usa `x-vercel-forwarded-for`
+ * porque en producción a veces deja pasar uno inventado.
  */
 export function identifyVisitor(headers: IncomingHttpHeaders, fallbackIp?: string): Visitor {
-  const origin = addressKey(headers['cf-connecting-ip']) ?? addressKey(fallbackIp) ?? 'desconocido';
-  const client = addressKey(headers['x-vercel-forwarded-for']) ?? origin;
+  const origin =
+    addressKey(String(headers['cf-connecting-ip'] ?? '')) ??
+    addressKey(fallbackIp ?? '') ??
+    'desconocido';
+  const path = String(headers['x-forwarded-for'] ?? '')
+    .split(',')
+    .map(addressKey);
+  const door = path.lastIndexOf(origin);
+  const client = (door > 0 ? path[door - 1] : null) ?? origin;
   return { client, origin };
 }
 
@@ -36,10 +46,9 @@ export const CurrentVisitor = createParamDecorator(
 );
 
 /** La dirección lista para usarse como llave, o null si no es una dirección. */
-function addressKey(raw: string | string[] | undefined): string | null {
-  const first = (Array.isArray(raw) ? raw[0] : raw)?.split(',')[0].trim() ?? '';
+function addressKey(raw: string): string | null {
   // Una dirección IPv4 a veces llega disfrazada de IPv6.
-  const address = first.replace(/^::ffff:(?=\d+\.)/i, '');
+  const address = raw.trim().replace(/^::ffff:(?=\d+\.)/i, '');
   const version = isIP(address);
   if (version === 4) return address;
   if (version === 6) return ipv6Block(address);
