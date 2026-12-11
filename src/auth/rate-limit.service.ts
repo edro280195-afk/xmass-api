@@ -47,6 +47,12 @@ export class RateLimitService {
     current.failures += 1;
   }
 
+  /** Para acciones que se cuentan aunque salgan bien, como crear una celebración. */
+  consume(key: string, max: number): void {
+    this.assertAllowed(key, max);
+    this.registerFailure(key);
+  }
+
   clear(key: string): void {
     this.windows.delete(key);
   }

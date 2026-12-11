@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   BadRequestException,
   Body,
@@ -11,18 +12,25 @@ import {
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
+import { cleanText } from '../common/text.js';
 import { DatabaseService } from '../db/database.service.js';
 import { eventConfig, familyGroups, members } from '../db/schema.js';
+import { type FamilyFormBody, insertFamily, parseFamilyForm } from '../families/family-form.js';
 import { AuthGuard, CurrentUser } from './auth.guard.js';
+import { generateInviteCode } from './invite-code.js';
 import { InviteService } from './invite.service.js';
 import { RateLimitService } from './rate-limit.service.js';
 import { type AuthPayload, TokenService } from './token.service.js';
 
 const MAX_PIN_FAILURES_PER_FAMILY = 6;
-const MAX_PIN_FAILURES_PER_CLIENT = 20;
-const MAX_MEMBERS_PER_FAMILY = 20;
-const MAX_TEXT_LENGTH = 60;
+const MAX_PIN_FAILURES_PER_CLIENT = 30;
+const MAX_FAMILIES_PER_EVENT = 40;
+// Frenos contra abusos. Son holgados porque muchas casas comparten IP.
+const MAX_NEW_EVENTS_PER_CLIENT = 10;
+const MAX_NEW_EVENTS_OVERALL = 200;
+
+const DEFAULT_EVENT_DATE = '2026-12-24T20:00:00-06:00';
 
 type MemberRow = typeof members.$inferSelect;
 type FamilyRow = typeof familyGroups.$inferSelect;
@@ -36,137 +44,113 @@ export class AuthController {
     private readonly rateLimit: RateLimitService,
   ) {}
 
+  /**
+   * Una familia nueva crea su propia Navidad. Quien la crea queda como
+   * organizador y recibe el código para invitar a los demás.
+   */
+  @Post('create-event')
+  async createEvent(
+    @Body() body: FamilyFormBody & { title?: string; eventDate?: string },
+    @Ip() ip: string,
+  ) {
+    const form = parseFamilyForm(body);
+    const title = cleanText(body.title, 60) || 'Navidad en familia';
+    const eventDate = new Date(body.eventDate || DEFAULT_EVENT_DATE);
+    if (Number.isNaN(eventDate.getTime())) {
+      throw new BadRequestException('Revisa la fecha de la celebración');
+    }
+
+    this.rateLimit.consume(`new-event:${ip}`, MAX_NEW_EVENTS_PER_CLIENT);
+    this.rateLimit.consume('new-event:all', MAX_NEW_EVENTS_OVERALL);
+
+    const eventId = crypto.randomUUID();
+    const inviteCode = generateInviteCode();
+
+    // Todo o nada: no queremos celebraciones a medias sin nadie dentro.
+    const { family, member } = await this.dbService.db.transaction(async (tx) => {
+      await tx.insert(eventConfig).values({ id: eventId, title, eventDate, inviteCode });
+      return insertFamily(tx, eventId, form, true);
+    });
+
+    return { ...this.buildSession(member, family, true), inviteCode };
+  }
+
   /** Lista para la pantalla de acceso. Solo con el código de invitación. */
   @Get('families')
   async listFamiliesForLogin(
     @Headers('x-invite-code') inviteCode: string | undefined,
     @Ip() ip: string,
   ) {
-    await this.inviteService.assertValid(inviteCode, ip);
+    const event = await this.inviteService.resolve(inviteCode, ip);
 
-    const [config] = await this.dbService.db
-      .select()
-      .from(eventConfig)
-      .where(eq(eventConfig.id, 'navidad-2026'));
+    const [families, people] = await Promise.all([
+      this.dbService.db
+        .select()
+        .from(familyGroups)
+        .where(eq(familyGroups.eventId, event.id))
+        .orderBy(asc(familyGroups.createdAt)),
+      this.dbService.db
+        .select()
+        .from(members)
+        .where(eq(members.eventId, event.id))
+        .orderBy(asc(members.createdAt)),
+    ]);
 
-    const families = await this.dbService.db
-      .select()
-      .from(familyGroups)
-      .orderBy(asc(familyGroups.createdAt));
-
-    const allMembers = await this.dbService.db
-      .select()
-      .from(members)
-      .orderBy(asc(members.createdAt));
+    const isGlobalPin = event.pinMode === 'GLOBAL';
 
     return {
-      pinMode: config?.pinMode ?? 'FAMILY',
-      hasGlobalPin: Boolean(config?.sharedPin),
+      event: { title: event.title, subtitle: event.subtitle, eventDate: event.eventDate },
+      pinMode: event.pinMode,
+      hasGlobalPin: Boolean(event.sharedPin),
       families: families.map((f) => ({
         id: f.id,
         name: f.name,
         alias: f.alias,
         avatarEmoji: f.avatarEmoji,
         accentColor: f.accentColor,
-        hasPin: config?.pinMode === 'GLOBAL' ? Boolean(config?.sharedPin) : Boolean(f.pin),
-        members: allMembers
+        hasPin: isGlobalPin ? Boolean(event.sharedPin) : Boolean(f.pin),
+        members: people
           .filter((m) => m.familyGroupId === f.id)
           .map((m) => ({ id: m.id, fullName: m.fullName, isAdult: m.isAdult })),
       })),
     };
   }
 
+  /** Otra casa se suma a una celebración que ya existe. */
   @Post('register-family')
   async registerFamily(
-    @Body()
-    body: {
-      name?: string;
-      alias?: string;
-      avatarEmoji?: string;
-      accentColor?: string;
-      pin?: string;
-      members?: Array<{ fullName: string; isAdult?: boolean }>;
-      selectedMemberIndex?: number;
-    },
+    @Body() body: FamilyFormBody,
     @Headers('x-invite-code') inviteCode: string | undefined,
     @Ip() ip: string,
   ) {
-    await this.inviteService.assertValid(inviteCode, ip);
+    const event = await this.inviteService.resolve(inviteCode, ip);
+    const form = parseFamilyForm(body);
 
-    const name = body.name?.trim().slice(0, MAX_TEXT_LENGTH);
-    const alias = body.alias?.trim().slice(0, MAX_TEXT_LENGTH);
-    const pin = body.pin?.trim();
+    const existing = await this.dbService.db
+      .select()
+      .from(familyGroups)
+      .where(eq(familyGroups.eventId, event.id));
 
-    if (!name) {
-      throw new BadRequestException('Escribe el nombre de tu familia (ej. Familia López Ruiz)');
-    }
-    if (!alias) {
-      throw new BadRequestException('Elige o escribe un alias navideño para tu equipo');
-    }
-    if (!pin || !/^\d{4}$/.test(pin)) {
-      throw new BadRequestException('Configura un PIN de exactamente 4 dígitos numéricos');
-    }
-
-    const cleanMembers = (Array.isArray(body.members) ? body.members : [])
-      .map((m) => ({
-        fullName: m.fullName?.trim().slice(0, MAX_TEXT_LENGTH) || '',
-        isAdult: m.isAdult ?? true,
-      }))
-      .filter((m) => m.fullName.length > 0);
-
-    if (cleanMembers.length === 0) {
-      throw new BadRequestException('Agrega al menos un integrante de tu familia');
-    }
-    if (cleanMembers.length > MAX_MEMBERS_PER_FAMILY) {
-      throw new BadRequestException(
-        `Puedes registrar hasta ${MAX_MEMBERS_PER_FAMILY} integrantes por familia`,
-      );
-    }
-
-    const existingFamilies = await this.dbService.db.select().from(familyGroups);
-    const duplicate = existingFamilies.find(
-      (f) => f.name.trim().toLowerCase() === name.toLowerCase(),
+    const duplicate = existing.find(
+      (f) => f.name.trim().toLowerCase() === form.name.toLowerCase(),
     );
     if (duplicate) {
       throw new BadRequestException(
         `Ya existe "${duplicate.name}". Selecciónala en la lista principal para entrar.`,
       );
     }
-
-    const [createdFamily] = await this.dbService.db
-      .insert(familyGroups)
-      .values({
-        name,
-        alias,
-        avatarEmoji: body.avatarEmoji?.trim() || 'snowflake',
-        accentColor: body.accentColor?.trim() || '#e11d38',
-        pin,
-      })
-      .returning();
-
-    const selectedIndex = Math.min(
-      Math.max(Number(body.selectedMemberIndex) || 0, 0),
-      cleanMembers.length - 1,
-    );
-
-    // La asistencia queda pendiente: registrarse no significa confirmar que van.
-    const createdMembers: MemberRow[] = [];
-    for (const [index, m] of cleanMembers.entries()) {
-      const [inserted] = await this.dbService.db
-        .insert(members)
-        .values({
-          familyGroupId: createdFamily.id,
-          fullName: m.fullName,
-          isAdult: m.isAdult,
-          isAdmin: false,
-          rsvpStatus: 'PENDING',
-          onboardingSeen: index === selectedIndex,
-        })
-        .returning();
-      createdMembers.push(inserted);
+    if (existing.length >= MAX_FAMILIES_PER_EVENT) {
+      throw new BadRequestException(
+        `Esta celebración ya tiene ${MAX_FAMILIES_PER_EVENT} casas, que es el máximo`,
+      );
     }
 
-    return this.buildSession(createdMembers[selectedIndex], createdFamily, true);
+    // Si la celebración está vacía, la primera casa se queda como organizadora.
+    const { family, member } = await this.dbService.db.transaction((tx) =>
+      insertFamily(tx, event.id, form, existing.length === 0),
+    );
+
+    return this.buildSession(member, family, true);
   }
 
   @Post('login')
@@ -175,7 +159,7 @@ export class AuthController {
     @Headers('x-invite-code') inviteCode: string | undefined,
     @Ip() ip: string,
   ) {
-    await this.inviteService.assertValid(inviteCode, ip);
+    const event = await this.inviteService.resolve(inviteCode, ip);
 
     const memberId = body.memberId?.trim();
     const pin = body.pin?.trim();
@@ -187,10 +171,11 @@ export class AuthController {
       throw new BadRequestException('El PIN debe tener exactamente 4 dígitos numéricos');
     }
 
+    // El integrante tiene que ser de la celebración del código.
     const [member] = await this.dbService.db
       .select()
       .from(members)
-      .where(eq(members.id, memberId));
+      .where(and(eq(members.id, memberId), eq(members.eventId, event.id)));
 
     if (!member) {
       throw new NotFoundException('Integrante no encontrado');
@@ -210,14 +195,9 @@ export class AuthController {
     this.rateLimit.assertAllowed(familyKey, MAX_PIN_FAILURES_PER_FAMILY);
     this.rateLimit.assertAllowed(clientKey, MAX_PIN_FAILURES_PER_CLIENT);
 
-    const [config] = await this.dbService.db
-      .select()
-      .from(eventConfig)
-      .where(eq(eventConfig.id, 'navidad-2026'));
-
     let pinJustCreated = false;
-    const isGlobalMode = config?.pinMode === 'GLOBAL';
-    const expectedPin = isGlobalMode ? config?.sharedPin : family.pin;
+    const isGlobalMode = event.pinMode === 'GLOBAL';
+    const expectedPin = isGlobalMode ? event.sharedPin : family.pin;
 
     if (!expectedPin) {
       if (isGlobalMode) {
@@ -240,7 +220,6 @@ export class AuthController {
     }
 
     this.rateLimit.clear(familyKey);
-    this.rateLimit.clear(clientKey);
     return this.buildSession(member, family, pinJustCreated);
   }
 
@@ -284,6 +263,7 @@ export class AuthController {
   private buildSession(member: MemberRow, family: FamilyRow, pinJustCreated: boolean) {
     const token = this.tokenService.sign({
       memberId: member.id,
+      eventId: member.eventId,
       familyGroupId: family.id,
       fullName: member.fullName,
       isAdmin: member.isAdmin,
@@ -306,7 +286,6 @@ export class AuthController {
       rsvpStatus: member.rsvpStatus,
       onboardingSeen: member.onboardingSeen,
       secretSantaOptIn: member.secretSantaOptIn,
-      wishlist: member.wishlist,
     };
   }
 

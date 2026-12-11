@@ -35,6 +35,7 @@ export class AuthGuard implements CanActivate {
     // organizador, debe notarse de inmediato y no cuando expire el token.
     const [member] = await this.dbService.db
       .select({
+        eventId: members.eventId,
         familyGroupId: members.familyGroupId,
         fullName: members.fullName,
         isAdmin: members.isAdmin,

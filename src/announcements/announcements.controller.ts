@@ -11,7 +11,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
@@ -23,14 +23,18 @@ export class AnnouncementsController {
   constructor(private readonly dbService: DatabaseService) {}
 
   @Get()
-  async list() {
+  async list(@CurrentUser() user: AuthPayload) {
     const [items, allMembers, allFamilies] = await Promise.all([
       this.dbService.db
         .select()
         .from(announcements)
+        .where(eq(announcements.eventId, user.eventId))
         .orderBy(desc(announcements.pinned), desc(announcements.createdAt)),
-      this.dbService.db.select().from(members),
-      this.dbService.db.select().from(familyGroups),
+      this.dbService.db.select().from(members).where(eq(members.eventId, user.eventId)),
+      this.dbService.db
+        .select()
+        .from(familyGroups)
+        .where(eq(familyGroups.eventId, user.eventId)),
     ]);
 
     const memberMap = new Map(allMembers.map((m) => [m.id, m]));
@@ -61,9 +65,10 @@ export class AnnouncementsController {
     const [created] = await this.dbService.db
       .insert(announcements)
       .values({
+        eventId: user.eventId,
         title,
         body: content,
-        emoji: body.emoji?.trim() || '📢',
+        emoji: body.emoji?.trim() || '',
         pinned: user.isAdmin ? Boolean(body.pinned) : false,
         authorMemberId: user.memberId,
       })
@@ -78,12 +83,7 @@ export class AnnouncementsController {
     @CurrentUser() user: AuthPayload,
     @Body() body: { title?: string; body?: string; emoji?: string; pinned?: boolean },
   ) {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(announcements)
-      .where(eq(announcements.id, id));
-
-    if (!existing) throw new NotFoundException('Aviso no encontrado');
+    const existing = await this.findAnnouncement(id, user.eventId);
     if (!user.isAdmin && existing.authorMemberId !== user.memberId) {
       throw new ForbiddenException('No tienes permiso para editar este aviso');
     }
@@ -105,17 +105,22 @@ export class AnnouncementsController {
 
   @Delete(':id')
   async remove(@Param('id') id: string, @CurrentUser() user: AuthPayload) {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(announcements)
-      .where(eq(announcements.id, id));
-
-    if (!existing) throw new NotFoundException('Aviso no encontrado');
+    const existing = await this.findAnnouncement(id, user.eventId);
     if (!user.isAdmin && existing.authorMemberId !== user.memberId) {
       throw new ForbiddenException('No tienes permiso para eliminar este aviso');
     }
 
     await this.dbService.db.delete(announcements).where(eq(announcements.id, id));
     return { deleted: true };
+  }
+
+  /** Busca solo dentro de la celebración: lo de otra familia "no existe". */
+  private async findAnnouncement(id: string, eventId: string) {
+    const [item] = await this.dbService.db
+      .select()
+      .from(announcements)
+      .where(and(eq(announcements.id, id), eq(announcements.eventId, eventId)));
+    if (!item) throw new NotFoundException('Aviso no encontrado');
+    return item;
   }
 }

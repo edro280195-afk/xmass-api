@@ -11,7 +11,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
@@ -30,15 +30,26 @@ export class ActivitiesController {
 
   @Get()
   async list(@CurrentUser() user: AuthPayload) {
-    const [allActivities, allReqs, allVotes, allMembers, allFamilies] = await Promise.all([
-      this.dbService.db.select().from(activities).orderBy(asc(activities.createdAt)),
+    const [allActivities, allMembers, allFamilies] = await Promise.all([
+      this.dbService.db
+        .select()
+        .from(activities)
+        .where(eq(activities.eventId, user.eventId))
+        .orderBy(asc(activities.createdAt)),
+      this.dbService.db.select().from(members).where(eq(members.eventId, user.eventId)),
+      this.dbService.db
+        .select()
+        .from(familyGroups)
+        .where(eq(familyGroups.eventId, user.eventId)),
+    ]);
+    const ids = allActivities.map((a) => a.id);
+    const [allReqs, allVotes] = await Promise.all([
       this.dbService.db
         .select()
         .from(activityRequirements)
+        .where(inArray(activityRequirements.activityId, ids))
         .orderBy(asc(activityRequirements.createdAt)),
-      this.dbService.db.select().from(activityVotes),
-      this.dbService.db.select().from(members),
-      this.dbService.db.select().from(familyGroups),
+      this.dbService.db.select().from(activityVotes).where(inArray(activityVotes.activityId, ids)),
     ]);
 
     const memberMap = new Map(allMembers.map((m) => [m.id, m]));
@@ -88,10 +99,11 @@ export class ActivitiesController {
     const [created] = await this.dbService.db
       .insert(activities)
       .values({
+        eventId: user.eventId,
         title,
         description: body.description?.trim() || '',
         scheduledTime: body.scheduledTime?.trim() || '',
-        emoji: body.emoji?.trim() || '🎉',
+        emoji: body.emoji?.trim() || '',
         createdByMemberId: user.memberId,
       })
       .returning();
@@ -123,11 +135,7 @@ export class ActivitiesController {
     @Body()
     body: { title?: string; description?: string; scheduledTime?: string; emoji?: string },
   ) {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(activities)
-      .where(eq(activities.id, id));
-    if (!existing) throw new NotFoundException('Actividad no encontrada');
+    const existing = await this.findActivity(id, user.eventId);
     if (!user.isAdmin && existing.createdByMemberId !== user.memberId) {
       throw new ForbiddenException('No tienes permiso para editar esta actividad');
     }
@@ -149,11 +157,7 @@ export class ActivitiesController {
 
   @Delete(':id')
   async remove(@Param('id') id: string, @CurrentUser() user: AuthPayload) {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(activities)
-      .where(eq(activities.id, id));
-    if (!existing) throw new NotFoundException('Actividad no encontrada');
+    const existing = await this.findActivity(id, user.eventId);
     if (!user.isAdmin && existing.createdByMemberId !== user.memberId) {
       throw new ForbiddenException('Solo quien la propuso o el organizador puede eliminarla');
     }
@@ -164,6 +168,7 @@ export class ActivitiesController {
 
   @Post(':id/vote')
   async toggleVote(@Param('id') activityId: string, @CurrentUser() user: AuthPayload) {
+    await this.findActivity(activityId, user.eventId);
     const existing = await this.dbService.db
       .select()
       .from(activityVotes)
@@ -188,10 +193,12 @@ export class ActivitiesController {
   @Post(':id/requirements')
   async addRequirement(
     @Param('id') activityId: string,
+    @CurrentUser() user: AuthPayload,
     @Body() body: { itemName?: string; quantity?: string },
   ) {
     const itemName = body.itemName?.trim();
     if (!itemName) throw new BadRequestException('Escribe qué material se necesita');
+    await this.findActivity(activityId, user.eventId);
 
     const [created] = await this.dbService.db
       .insert(activityRequirements)
@@ -216,11 +223,7 @@ export class ActivitiesController {
       action?: 'CLAIM_SELF' | 'CLAIM_FAMILY' | 'UNCLAIM' | 'MARK_READY';
     },
   ) {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(activityRequirements)
-      .where(eq(activityRequirements.id, reqId));
-    if (!existing) throw new NotFoundException('Material no encontrado');
+    const existing = await this.findRequirement(reqId, user.eventId);
 
     const updates: Partial<typeof activityRequirements.$inferInsert> = {};
     if (body.itemName?.trim()) updates.itemName = body.itemName.trim();
@@ -256,10 +259,31 @@ export class ActivitiesController {
   }
 
   @Delete('requirements/:reqId')
-  async deleteRequirement(@Param('reqId') reqId: string) {
+  async deleteRequirement(@Param('reqId') reqId: string, @CurrentUser() user: AuthPayload) {
+    await this.findRequirement(reqId, user.eventId);
     await this.dbService.db
       .delete(activityRequirements)
       .where(eq(activityRequirements.id, reqId));
     return { deleted: true };
+  }
+
+  /** Busca solo dentro de la celebración: lo de otra familia "no existe". */
+  private async findActivity(id: string, eventId: string) {
+    const [activity] = await this.dbService.db
+      .select()
+      .from(activities)
+      .where(and(eq(activities.id, id), eq(activities.eventId, eventId)));
+    if (!activity) throw new NotFoundException('Actividad no encontrada');
+    return activity;
+  }
+
+  private async findRequirement(id: string, eventId: string) {
+    const [requirement] = await this.dbService.db
+      .select()
+      .from(activityRequirements)
+      .where(eq(activityRequirements.id, id));
+    if (!requirement) throw new NotFoundException('Material no encontrado');
+    await this.findActivity(requirement.activityId, eventId);
+    return requirement;
   }
 }

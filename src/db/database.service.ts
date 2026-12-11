@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
+import { databaseSsl } from './database-ssl.js';
 import * as schema from './schema.js';
 
 const { Pool } = pg;
@@ -20,7 +21,7 @@ export class DatabaseService implements OnModuleDestroy {
     }
     this.pool = new Pool({
       connectionString,
-      ssl: { rejectUnauthorized: false },
+      ssl: databaseSsl(connectionString),
       max: 10,
     });
     this.db = drizzle(this.pool, { schema });

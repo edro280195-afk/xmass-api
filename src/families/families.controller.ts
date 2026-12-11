@@ -12,11 +12,14 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { AdminGuard, AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
+import { cleanText } from '../common/text.js';
 import { DatabaseService } from '../db/database.service.js';
 import { familyGroups, members } from '../db/schema.js';
+import { CloudPhotoStorage } from '../photos/cloud-storage.js';
+import { removeWishPhotos } from '../wishlist/wish-photos.js';
 import { AliasGeneratorService } from './alias-generator.service.js';
 
 @Controller('families')
@@ -24,36 +27,31 @@ export class FamiliesController {
   constructor(
     private readonly dbService: DatabaseService,
     private readonly aliasGenerator: AliasGeneratorService,
+    private readonly cloud: CloudPhotoStorage,
   ) {}
 
+  /** Ideas de apodo. No necesita sesión porque se usa al registrarse. */
   @Get('alias-suggestions')
-  async getAliasSuggestions(@Query('count') countParam?: string) {
+  getAliasSuggestions(@Query('count') countParam?: string) {
     const count = Math.min(Math.max(Number(countParam) || 6, 1), 15);
-    const existing = await this.dbService.db
-      .select({ alias: familyGroups.alias })
-      .from(familyGroups);
-    return {
-      suggestions: this.aliasGenerator.generateSuggestions(
-        count,
-        existing.map((e) => e.alias),
-      ),
-    };
+    return { suggestions: this.aliasGenerator.generateSuggestions(count) };
   }
 
   @Get()
   @UseGuards(AuthGuard)
   async listFamilies(@CurrentUser() user: AuthPayload) {
-    const families = await this.dbService.db
-      .select()
-      .from(familyGroups)
-      .orderBy(asc(familyGroups.createdAt));
-
-    const allMembers = await this.dbService.db
-      .select()
-      .from(members)
-      .orderBy(asc(members.createdAt));
-
-    const isAdmin = user.isAdmin;
+    const [families, people] = await Promise.all([
+      this.dbService.db
+        .select()
+        .from(familyGroups)
+        .where(eq(familyGroups.eventId, user.eventId))
+        .orderBy(asc(familyGroups.createdAt)),
+      this.dbService.db
+        .select()
+        .from(members)
+        .where(eq(members.eventId, user.eventId))
+        .orderBy(asc(members.createdAt)),
+    ]);
 
     return families.map((f) => ({
       id: f.id,
@@ -62,8 +60,8 @@ export class FamiliesController {
       avatarEmoji: f.avatarEmoji,
       accentColor: f.accentColor,
       hasPin: Boolean(f.pin),
-      ...(isAdmin ? { pin: f.pin } : {}),
-      members: allMembers
+      ...(user.isAdmin ? { pin: f.pin } : {}),
+      members: people
         .filter((m) => m.familyGroupId === f.id)
         .map((m) => ({
           id: m.id,
@@ -73,7 +71,6 @@ export class FamiliesController {
           isAdmin: m.isAdmin,
           rsvpStatus: m.rsvpStatus,
           secretSantaOptIn: m.secretSantaOptIn,
-          wishlist: m.wishlist,
         })),
     }));
   }
@@ -81,6 +78,7 @@ export class FamiliesController {
   @Post()
   @UseGuards(AuthGuard, AdminGuard)
   async createFamily(
+    @CurrentUser() user: AuthPayload,
     @Body()
     body: {
       name?: string;
@@ -91,7 +89,7 @@ export class FamiliesController {
       members?: Array<{ fullName: string; isAdult?: boolean; isAdmin?: boolean }>;
     },
   ) {
-    const name = body.name?.trim();
+    const name = cleanText(body.name, 60);
     if (!name) throw new BadRequestException('El nombre de la familia es obligatorio');
 
     const pin = body.pin?.trim() || null;
@@ -99,7 +97,7 @@ export class FamiliesController {
       throw new BadRequestException('El PIN debe ser de 4 dígitos o quedar vacío');
     }
 
-    let alias = body.alias?.trim();
+    let alias = cleanText(body.alias, 60);
     if (!alias) {
       const [suggestion] = this.aliasGenerator.generateSuggestions(1);
       alias = suggestion.alias;
@@ -108,30 +106,30 @@ export class FamiliesController {
     const [created] = await this.dbService.db
       .insert(familyGroups)
       .values({
+        eventId: user.eventId,
         name,
         alias,
-        avatarEmoji: body.avatarEmoji?.trim() || 'pine',
-        accentColor: body.accentColor?.trim() || '#e11d38',
+        avatarEmoji: cleanText(body.avatarEmoji, 24) || 'pine',
+        accentColor: cleanText(body.accentColor, 24) || '#e11d38',
         pin,
       })
       .returning();
 
     const createdMembers = [];
-    if (Array.isArray(body.members) && body.members.length > 0) {
-      for (const m of body.members) {
-        const fullName = m.fullName?.trim();
-        if (!fullName) continue;
-        const [inserted] = await this.dbService.db
-          .insert(members)
-          .values({
-            familyGroupId: created.id,
-            fullName,
-            isAdult: m.isAdult ?? true,
-            isAdmin: m.isAdmin ?? false,
-          })
-          .returning();
-        createdMembers.push(inserted);
-      }
+    for (const m of Array.isArray(body.members) ? body.members : []) {
+      const fullName = cleanText(m?.fullName, 60);
+      if (!fullName) continue;
+      const [inserted] = await this.dbService.db
+        .insert(members)
+        .values({
+          eventId: user.eventId,
+          familyGroupId: created.id,
+          fullName,
+          isAdult: m.isAdult ?? true,
+          isAdmin: m.isAdmin ?? false,
+        })
+        .returning();
+      createdMembers.push(inserted);
     }
 
     return { ...created, members: createdMembers };
@@ -151,33 +149,19 @@ export class FamiliesController {
       pin?: string | null;
     },
   ) {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(familyGroups)
-      .where(eq(familyGroups.id, id));
+    await this.findFamily(id, user.eventId);
 
-    if (!existing) throw new NotFoundException('Familia no encontrada');
-
-    const isSameFamily = user.familyGroupId === id;
-    if (!user.isAdmin && !isSameFamily) {
+    if (!user.isAdmin && user.familyGroupId !== id) {
       throw new ForbiddenException('Solo puedes editar el alias de tu propia familia');
     }
 
     const updates: Partial<typeof familyGroups.$inferInsert> = {};
-    if (body.alias !== undefined && body.alias.trim()) {
-      updates.alias = body.alias.trim();
-    }
-    if (body.avatarEmoji !== undefined && body.avatarEmoji.trim()) {
-      updates.avatarEmoji = body.avatarEmoji.trim();
-    }
-    if (body.accentColor !== undefined && body.accentColor.trim()) {
-      updates.accentColor = body.accentColor.trim();
-    }
+    if (cleanText(body.alias, 60)) updates.alias = cleanText(body.alias, 60);
+    if (cleanText(body.avatarEmoji, 24)) updates.avatarEmoji = cleanText(body.avatarEmoji, 24);
+    if (cleanText(body.accentColor, 24)) updates.accentColor = cleanText(body.accentColor, 24);
 
     if (user.isAdmin) {
-      if (body.name !== undefined && body.name.trim()) {
-        updates.name = body.name.trim();
-      }
+      if (cleanText(body.name, 60)) updates.name = cleanText(body.name, 60);
       if (body.pin !== undefined) {
         const cleanPin = body.pin === null ? null : body.pin.trim() || null;
         if (cleanPin && !/^\d{4}$/.test(cleanPin)) {
@@ -190,7 +174,7 @@ export class FamiliesController {
     const [updated] = await this.dbService.db
       .update(familyGroups)
       .set(updates)
-      .where(eq(familyGroups.id, id))
+      .where(and(eq(familyGroups.id, id), eq(familyGroups.eventId, user.eventId)))
       .returning();
 
     return user.isAdmin
@@ -207,27 +191,47 @@ export class FamiliesController {
 
   @Delete(':id')
   @UseGuards(AuthGuard, AdminGuard)
-  async deleteFamily(@Param('id') id: string) {
-    await this.dbService.db.delete(familyGroups).where(eq(familyGroups.id, id));
+  async deleteFamily(@Param('id') id: string, @CurrentUser() user: AuthPayload) {
+    await this.findFamily(id, user.eventId);
+
+    const people = await this.dbService.db
+      .select({ id: members.id })
+      .from(members)
+      .where(and(eq(members.familyGroupId, id), eq(members.eventId, user.eventId)));
+    const ids = people.map((p) => p.id);
+
+    await this.assertSomeoneStillOrganizes(user.eventId, ids);
+    await removeWishPhotos(this.dbService, this.cloud, ids);
+    await this.dbService.db
+      .delete(familyGroups)
+      .where(and(eq(familyGroups.id, id), eq(familyGroups.eventId, user.eventId)));
     return { deleted: true };
   }
 
+  /** Quien organiza agrega a cualquiera; los demás, solo a su propia casa. */
   @Post(':id/members')
-  @UseGuards(AuthGuard, AdminGuard)
+  @UseGuards(AuthGuard)
   async addMember(
     @Param('id') familyId: string,
+    @CurrentUser() user: AuthPayload,
     @Body() body: { fullName?: string; isAdult?: boolean; isAdmin?: boolean },
   ) {
-    const fullName = body.fullName?.trim();
+    const fullName = cleanText(body.fullName, 60);
     if (!fullName) throw new BadRequestException('El nombre del integrante es obligatorio');
+    await this.findFamily(familyId, user.eventId);
+    if (!user.isAdmin && user.familyGroupId !== familyId) {
+      throw new ForbiddenException('Solo puedes agregar gente a tu casa');
+    }
 
     const [created] = await this.dbService.db
       .insert(members)
       .values({
+        eventId: user.eventId,
         familyGroupId: familyId,
         fullName,
         isAdult: body.isAdult ?? true,
-        isAdmin: body.isAdmin ?? false,
+        // Nombrar organizadores sigue siendo cosa de quien organiza.
+        isAdmin: user.isAdmin && body.isAdmin === true,
       })
       .returning();
 
@@ -247,15 +251,9 @@ export class FamiliesController {
       rsvpStatus?: 'PENDING' | 'CONFIRMED' | 'DECLINED';
     },
   ) {
-    const [target] = await this.dbService.db
-      .select()
-      .from(members)
-      .where(eq(members.id, memberId));
+    const target = await this.findMember(memberId, user.eventId);
 
-    if (!target) throw new NotFoundException('Integrante no encontrado');
-
-    const isSameFamily = target.familyGroupId === user.familyGroupId;
-    if (!user.isAdmin && !isSameFamily) {
+    if (!user.isAdmin && target.familyGroupId !== user.familyGroupId) {
       throw new ForbiddenException('Solo puedes actualizar integrantes de tu familia');
     }
 
@@ -265,15 +263,20 @@ export class FamiliesController {
     }
 
     if (user.isAdmin) {
-      if (body.fullName?.trim()) updates.fullName = body.fullName.trim();
+      if (cleanText(body.fullName, 60)) updates.fullName = cleanText(body.fullName, 60);
       if (typeof body.isAdult === 'boolean') updates.isAdult = body.isAdult;
-      if (typeof body.isAdmin === 'boolean') updates.isAdmin = body.isAdmin;
+      if (typeof body.isAdmin === 'boolean') {
+        if (target.isAdmin && !body.isAdmin) {
+          await this.assertSomeoneStillOrganizes(user.eventId, [memberId]);
+        }
+        updates.isAdmin = body.isAdmin;
+      }
     }
 
     const [updated] = await this.dbService.db
       .update(members)
       .set(updates)
-      .where(eq(members.id, memberId))
+      .where(and(eq(members.id, memberId), eq(members.eventId, user.eventId)))
       .returning();
 
     return updated;
@@ -281,8 +284,45 @@ export class FamiliesController {
 
   @Delete('members/:memberId')
   @UseGuards(AuthGuard, AdminGuard)
-  async deleteMember(@Param('memberId') memberId: string) {
-    await this.dbService.db.delete(members).where(eq(members.id, memberId));
+  async deleteMember(@Param('memberId') memberId: string, @CurrentUser() user: AuthPayload) {
+    await this.findMember(memberId, user.eventId);
+    await this.assertSomeoneStillOrganizes(user.eventId, [memberId]);
+    await removeWishPhotos(this.dbService, this.cloud, [memberId]);
+    await this.dbService.db
+      .delete(members)
+      .where(and(eq(members.id, memberId), eq(members.eventId, user.eventId)));
     return { deleted: true };
+  }
+
+  /** Busca solo dentro de la celebración: lo de otra familia "no existe". */
+  private async findFamily(id: string, eventId: string) {
+    const [family] = await this.dbService.db
+      .select()
+      .from(familyGroups)
+      .where(and(eq(familyGroups.id, id), eq(familyGroups.eventId, eventId)));
+    if (!family) throw new NotFoundException('Familia no encontrada');
+    return family;
+  }
+
+  private async findMember(id: string, eventId: string) {
+    const [member] = await this.dbService.db
+      .select()
+      .from(members)
+      .where(and(eq(members.id, id), eq(members.eventId, eventId)));
+    if (!member) throw new NotFoundException('Integrante no encontrado');
+    return member;
+  }
+
+  /** Una celebración sin organizador ya no se podría administrar. */
+  private async assertSomeoneStillOrganizes(eventId: string, leaving: string[]): Promise<void> {
+    const admins = await this.dbService.db
+      .select({ id: members.id })
+      .from(members)
+      .where(and(eq(members.eventId, eventId), eq(members.isAdmin, true)));
+    if (!admins.some((a) => !leaving.includes(a.id))) {
+      throw new BadRequestException(
+        'Primero nombra a otra persona como organizador; la celebración no puede quedarse sin uno.',
+      );
+    }
   }
 }

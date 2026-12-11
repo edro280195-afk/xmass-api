@@ -2,50 +2,42 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
-  NotFoundException,
   Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { AdminGuard, AuthGuard, CurrentUser } from '../auth/auth.guard.js';
-import { InviteService } from '../auth/invite.service.js';
+import { type EventRow, InviteService } from '../auth/invite.service.js';
 import { type AuthPayload, TokenService } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
-import { eventConfig, ItineraryItem, photos } from '../db/schema.js';
+import { eventConfig, type ItineraryItem, photos, wishlistItems } from '../db/schema.js';
+import { CloudPhotoStorage } from '../photos/cloud-storage.js';
 import { photoPath } from '../photos/photo-url.js';
+import { findEvent } from './find-event.js';
 
-type EventRow = typeof eventConfig.$inferSelect;
-
+/** Los datos de la celebración de quien tiene la sesión abierta. */
 @Controller('event')
+@UseGuards(AuthGuard)
 export class EventController {
   constructor(
     private readonly dbService: DatabaseService,
     private readonly tokenService: TokenService,
     private readonly inviteService: InviteService,
+    private readonly cloud: CloudPhotoStorage,
   ) {}
 
-  /** Lo único visible sin sesión: nombre y fecha, nunca la dirección. */
-  @Get('public')
-  async getPublicEvent() {
-    const config = await this.findEvent();
-    return {
-      title: config.title,
-      subtitle: config.subtitle,
-      eventDate: config.eventDate,
-    };
-  }
-
   @Get()
-  @UseGuards(AuthGuard)
   async getEvent(@CurrentUser() user: AuthPayload) {
-    return this.toResponse(await this.findEvent(), user.isAdmin);
+    return this.toResponse(await findEvent(this.dbService, user.eventId), user.isAdmin);
   }
 
   @Patch()
-  @UseGuards(AuthGuard, AdminGuard)
+  @UseGuards(AdminGuard)
   async updateEvent(
+    @CurrentUser() user: AuthPayload,
     @Body()
     body: {
       title?: string;
@@ -66,8 +58,8 @@ export class EventController {
       updatedAt: new Date(),
     };
 
-    if (body.title?.trim()) updates.title = body.title.trim();
-    if (body.subtitle !== undefined) updates.subtitle = body.subtitle.trim();
+    if (body.title?.trim()) updates.title = body.title.trim().slice(0, 60);
+    if (body.subtitle !== undefined) updates.subtitle = body.subtitle.trim().slice(0, 120);
     if (body.eventDate) {
       const parsed = new Date(body.eventDate);
       if (Number.isNaN(parsed.getTime())) {
@@ -79,7 +71,7 @@ export class EventController {
     if (body.locationAddress !== undefined) updates.locationAddress = body.locationAddress.trim();
     if (body.mapsUrl !== undefined) updates.mapsUrl = this.cleanLink(body.mapsUrl);
     if (body.wazeUrl !== undefined) updates.wazeUrl = this.cleanLink(body.wazeUrl);
-    if (Array.isArray(body.itinerary)) updates.itinerary = body.itinerary;
+    if (Array.isArray(body.itinerary)) updates.itinerary = body.itinerary.slice(0, 40);
     if (body.pinMode && ['FAMILY', 'GLOBAL'].includes(body.pinMode)) {
       updates.pinMode = body.pinMode;
     }
@@ -95,43 +87,55 @@ export class EventController {
     }
     if (body.heroPhotoId !== undefined) {
       updates.heroPhotoId = body.heroPhotoId
-        ? await this.assertPhotoExists(body.heroPhotoId)
+        ? await this.assertPhotoExists(body.heroPhotoId, user.eventId)
         : null;
     }
 
     const [updated] = await this.dbService.db
       .update(eventConfig)
       .set(updates)
-      .where(eq(eventConfig.id, 'navidad-2026'))
+      .where(eq(eventConfig.id, user.eventId))
       .returning();
 
     return this.toResponse(updated, true);
   }
 
-  /** Cambia el código de invitación: los enlaces anteriores dejan de servir. */
+  /** Cambia el código de invitación: los QR y enlaces anteriores dejan de servir. */
   @Post('invite-code')
-  @UseGuards(AuthGuard, AdminGuard)
-  async regenerateInviteCode() {
-    return { inviteCode: await this.inviteService.regenerate() };
+  @UseGuards(AdminGuard)
+  async regenerateInviteCode(@CurrentUser() user: AuthPayload) {
+    return { inviteCode: await this.inviteService.regenerate(user.eventId) };
   }
 
-  private async findEvent(): Promise<EventRow> {
-    const [config] = await this.dbService.db
-      .select()
-      .from(eventConfig)
-      .where(eq(eventConfig.id, 'navidad-2026'));
+  /** Borra la celebración completa: gente, fotos, listas y todo lo demás. */
+  @Delete()
+  @UseGuards(AdminGuard)
+  async deleteEvent(@CurrentUser() user: AuthPayload) {
+    const [albumPhotos, wishPhotos] = await Promise.all([
+      this.dbService.db
+        .select({ cloudId: photos.cloudId })
+        .from(photos)
+        .where(and(eq(photos.eventId, user.eventId), isNotNull(photos.cloudId))),
+      this.dbService.db
+        .select({ cloudId: wishlistItems.cloudId })
+        .from(wishlistItems)
+        .where(and(eq(wishlistItems.eventId, user.eventId), isNotNull(wishlistItems.cloudId))),
+    ]);
 
-    if (!config) {
-      throw new NotFoundException('El evento todavía no está creado. Ejecuta npm run db:seed.');
+    // Las fotos de la nube se borran primero; si alguna falla, se puede reintentar.
+    for (const { cloudId } of [...albumPhotos, ...wishPhotos]) {
+      if (cloudId) await this.cloud.remove(cloudId);
     }
-    return config;
+
+    await this.dbService.db.delete(eventConfig).where(eq(eventConfig.id, user.eventId));
+    return { deleted: true };
   }
 
-  private async assertPhotoExists(photoId: string): Promise<string> {
+  private async assertPhotoExists(photoId: string, eventId: string): Promise<string> {
     const [photo] = await this.dbService.db
       .select({ id: photos.id })
       .from(photos)
-      .where(eq(photos.id, photoId));
+      .where(and(eq(photos.id, photoId), eq(photos.eventId, eventId)));
     if (!photo) throw new BadRequestException('Esa foto ya no está en el álbum');
     return photo.id;
   }
@@ -145,34 +149,27 @@ export class EventController {
     return link;
   }
 
-  private toResponse(config: EventRow, isAdmin: boolean) {
+  private toResponse(event: EventRow, isAdmin: boolean) {
     return {
-      id: config.id,
-      title: config.title,
-      subtitle: config.subtitle,
-      eventDate: config.eventDate,
-      locationName: config.locationName,
-      locationAddress: config.locationAddress,
-      mapsUrl: config.mapsUrl,
-      wazeUrl: config.wazeUrl,
-      itinerary: config.itinerary,
-      pinMode: config.pinMode,
-      giftBudget: Number(config.giftBudget ?? 0),
-      secretSantaLocked: config.secretSantaLocked,
-      spotifyConfigured: Boolean(
-        process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET,
-      ),
-      spotifyConnected: Boolean(config.spotifyRefreshToken),
-      spotifyPlaylistId: config.spotifyPlaylistId,
-      spotifyPlaylistUrl: config.spotifyPlaylistUrl,
-      spotifyPlaylistName: config.spotifyPlaylistName,
-      heroPhotoId: config.heroPhotoId,
-      heroPhotoPath: config.heroPhotoId
-        ? photoPath(this.tokenService, config.heroPhotoId, 'image')
+      id: event.id,
+      title: event.title,
+      subtitle: event.subtitle,
+      eventDate: event.eventDate,
+      locationName: event.locationName,
+      locationAddress: event.locationAddress,
+      mapsUrl: event.mapsUrl,
+      wazeUrl: event.wazeUrl,
+      itinerary: event.itinerary,
+      pinMode: event.pinMode,
+      giftBudget: Number(event.giftBudget ?? 0),
+      secretSantaLocked: event.secretSantaLocked,
+      heroPhotoId: event.heroPhotoId,
+      heroPhotoPath: event.heroPhotoId
+        ? photoPath(this.tokenService, event.heroPhotoId, 'image')
         : null,
       // El código lo ve cualquiera de la familia para poder invitar a los demás.
-      inviteCode: config.inviteCode,
-      ...(isAdmin ? { sharedPin: config.sharedPin } : {}),
+      inviteCode: event.inviteCode,
+      ...(isAdmin ? { sharedPin: event.sharedPin } : {}),
     };
   }
 }

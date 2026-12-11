@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import pg from 'pg';
+import { databaseSsl } from './database-ssl.js';
 
 const { Pool } = pg;
 
@@ -7,7 +8,7 @@ const { Pool } = pg;
 async function main() {
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
+    ssl: databaseSsl(process.env.DATABASE_URL),
   });
 
   const { rows } = await pool.query<{ invite_code: string | null }>(

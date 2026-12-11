@@ -11,11 +11,11 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
-import { expenses, familyGroups, members } from '../db/schema.js';
+import { activities, expenses, familyGroups, members, shoppingItems } from '../db/schema.js';
 
 interface Settlement {
   fromFamilyId: string;
@@ -33,11 +33,18 @@ export class ExpensesController {
   constructor(private readonly dbService: DatabaseService) {}
 
   @Get()
-  async listWithSummary() {
+  async listWithSummary(@CurrentUser() user: AuthPayload) {
     const [allExpenses, allFamilies, allMembers] = await Promise.all([
-      this.dbService.db.select().from(expenses).orderBy(desc(expenses.createdAt)),
-      this.dbService.db.select().from(familyGroups),
-      this.dbService.db.select().from(members),
+      this.dbService.db
+        .select()
+        .from(expenses)
+        .where(eq(expenses.eventId, user.eventId))
+        .orderBy(desc(expenses.createdAt)),
+      this.dbService.db
+        .select()
+        .from(familyGroups)
+        .where(eq(familyGroups.eventId, user.eventId)),
+      this.dbService.db.select().from(members).where(eq(members.eventId, user.eventId)),
     ]);
 
     const memberMap = new Map(allMembers.map((m) => [m.id, m]));
@@ -160,13 +167,13 @@ export class ExpensesController {
     const paidByMemberId = body.paidByMemberId || user.memberId;
     let paidByFamilyId = body.paidByFamilyId || user.familyGroupId;
 
-    if (body.paidByMemberId && !body.paidByFamilyId) {
-      const [m] = await this.dbService.db
-        .select()
-        .from(members)
-        .where(eq(members.id, body.paidByMemberId));
-      if (m) paidByFamilyId = m.familyGroupId;
-    }
+    const [payer] = await this.dbService.db
+      .select()
+      .from(members)
+      .where(and(eq(members.id, paidByMemberId), eq(members.eventId, user.eventId)));
+    if (!payer) throw new BadRequestException('Esa persona no está en la celebración');
+    if (body.paidByMemberId && !body.paidByFamilyId) paidByFamilyId = payer.familyGroupId;
+    await this.assertBelongs(user.eventId, paidByFamilyId, body.shoppingItemId, body.activityId);
 
     // Solo el organizador puede anotar gastos a nombre de otra familia.
     if (!user.isAdmin && paidByFamilyId !== user.familyGroupId) {
@@ -176,6 +183,7 @@ export class ExpensesController {
     const [created] = await this.dbService.db
       .insert(expenses)
       .values({
+        eventId: user.eventId,
         description,
         amount: amount.toFixed(2),
         paidByMemberId,
@@ -195,8 +203,7 @@ export class ExpensesController {
     @CurrentUser() user: AuthPayload,
     @Body() body: { description?: string; amount?: number; notes?: string },
   ) {
-    const [existing] = await this.dbService.db.select().from(expenses).where(eq(expenses.id, id));
-    if (!existing) throw new NotFoundException('Gasto no encontrado');
+    const existing = await this.findExpense(id, user.eventId);
     if (!user.isAdmin && existing.paidByFamilyId !== user.familyGroupId) {
       throw new ForbiddenException('Solo tu familia o el organizador pueden editar este gasto');
     }
@@ -223,13 +230,51 @@ export class ExpensesController {
 
   @Delete(':id')
   async remove(@Param('id') id: string, @CurrentUser() user: AuthPayload) {
-    const [existing] = await this.dbService.db.select().from(expenses).where(eq(expenses.id, id));
-    if (!existing) throw new NotFoundException('Gasto no encontrado');
+    const existing = await this.findExpense(id, user.eventId);
     if (!user.isAdmin && existing.paidByFamilyId !== user.familyGroupId) {
       throw new ForbiddenException('Solo tu familia o el organizador pueden eliminar este gasto');
     }
 
     await this.dbService.db.delete(expenses).where(eq(expenses.id, id));
     return { deleted: true };
+  }
+
+  /** Busca solo dentro de la celebración: lo de otra familia "no existe". */
+  private async findExpense(id: string, eventId: string) {
+    const [expense] = await this.dbService.db
+      .select()
+      .from(expenses)
+      .where(and(eq(expenses.id, id), eq(expenses.eventId, eventId)));
+    if (!expense) throw new NotFoundException('Gasto no encontrado');
+    return expense;
+  }
+
+  /** Un gasto no puede apuntar a cosas de otra celebración. */
+  private async assertBelongs(
+    eventId: string,
+    familyId: string,
+    shoppingItemId?: string | null,
+    activityId?: string | null,
+  ): Promise<void> {
+    const [family] = await this.dbService.db
+      .select({ id: familyGroups.id })
+      .from(familyGroups)
+      .where(and(eq(familyGroups.id, familyId), eq(familyGroups.eventId, eventId)));
+    if (!family) throw new BadRequestException('Esa familia no está en la celebración');
+
+    if (shoppingItemId) {
+      const [item] = await this.dbService.db
+        .select({ id: shoppingItems.id })
+        .from(shoppingItems)
+        .where(and(eq(shoppingItems.id, shoppingItemId), eq(shoppingItems.eventId, eventId)));
+      if (!item) throw new BadRequestException('Ese artículo ya no está en la lista');
+    }
+    if (activityId) {
+      const [activity] = await this.dbService.db
+        .select({ id: activities.id })
+        .from(activities)
+        .where(and(eq(activities.id, activityId), eq(activities.eventId, eventId)));
+      if (!activity) throw new BadRequestException('Ese juego ya no está en la lista');
+    }
   }
 }

@@ -12,7 +12,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { count, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq } from 'drizzle-orm';
 import type { Response } from 'express';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import { type AuthPayload, TokenService } from '../auth/token.service.js';
@@ -24,9 +24,9 @@ import { photoPath, type PhotoVariant } from './photo-url.js';
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_THUMB_BYTES = 200 * 1024;
-// En la base de datos caben pocas; en la nube hay espacio de sobra.
-const DATABASE_LIMITS = { total: 300, perMember: 80 };
-const CLOUD_LIMITS = { total: 3000, perMember: 300 };
+// El espacio gratuito se reparte entre muchas familias: cada álbum tiene su tope.
+const DATABASE_LIMITS = { perEvent: 40, perMember: 20 };
+const CLOUD_LIMITS = { perEvent: 200, perMember: 100 };
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Controller('photos')
@@ -53,13 +53,17 @@ export class PhotosController {
           cloudUrl: photos.cloudUrl,
         })
         .from(photos)
+        .where(eq(photos.eventId, user.eventId))
         .orderBy(desc(photos.createdAt)),
-      this.dbService.db.select().from(members),
-      this.dbService.db.select().from(familyGroups),
+      this.dbService.db.select().from(members).where(eq(members.eventId, user.eventId)),
+      this.dbService.db
+        .select()
+        .from(familyGroups)
+        .where(eq(familyGroups.eventId, user.eventId)),
       this.dbService.db
         .select({ heroPhotoId: eventConfig.heroPhotoId })
         .from(eventConfig)
-        .where(eq(eventConfig.id, 'navidad-2026')),
+        .where(eq(eventConfig.id, user.eventId)),
     ]);
 
     const memberMap = new Map(allMembers.map((m) => [m.id, m]));
@@ -103,15 +107,20 @@ export class PhotosController {
     }
 
     const [[total], [mine]] = await Promise.all([
-      this.dbService.db.select({ value: count() }).from(photos),
+      this.dbService.db
+        .select({ value: count() })
+        .from(photos)
+        .where(eq(photos.eventId, user.eventId)),
       this.dbService.db
         .select({ value: count() })
         .from(photos)
         .where(eq(photos.uploadedByMemberId, user.memberId)),
     ]);
     const limits = this.cloud.enabled ? CLOUD_LIMITS : DATABASE_LIMITS;
-    if (total.value >= limits.total) {
-      throw new BadRequestException('El álbum ya está lleno. Pide al organizador hacer espacio.');
+    if (total.value >= limits.perEvent) {
+      throw new BadRequestException(
+        `El álbum ya tiene ${limits.perEvent} fotos, que es el máximo. Borra alguna para subir otra.`,
+      );
     }
     if (!user.isAdmin && mine.value >= limits.perMember) {
       throw new BadRequestException(`Ya subiste ${limits.perMember} fotos, que es el máximo`);
@@ -125,6 +134,7 @@ export class PhotosController {
       const [created] = await this.dbService.db
         .insert(photos)
         .values({
+          eventId: user.eventId,
           uploadedByMemberId: user.memberId,
           caption: body.caption?.trim().slice(0, 140) || '',
           mimeType: image.mimeType,
@@ -191,7 +201,7 @@ export class PhotosController {
     const [existing] = await this.dbService.db
       .select({ uploadedByMemberId: photos.uploadedByMemberId, cloudId: photos.cloudId })
       .from(photos)
-      .where(eq(photos.id, id));
+      .where(and(eq(photos.id, id), eq(photos.eventId, user.eventId)));
 
     if (!existing) throw new NotFoundException('Foto no encontrada');
     if (!user.isAdmin && existing.uploadedByMemberId !== user.memberId) {

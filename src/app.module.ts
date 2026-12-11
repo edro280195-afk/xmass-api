@@ -9,14 +9,17 @@ import { EventModule } from './event/event.module.js';
 import { ExpensesModule } from './expenses/expenses.module.js';
 import { FamiliesModule } from './families/families.module.js';
 import { PhotosModule } from './photos/photos.module.js';
+import { StorageModule } from './photos/storage.module.js';
 import { PlaylistModule } from './playlist/playlist.module.js';
 import { SecretSantaModule } from './secret-santa/secret-santa.module.js';
 import { ShoppingModule } from './shopping/shopping.module.js';
+import { WishlistModule } from './wishlist/wishlist.module.js';
 
 @Module({
   imports: [
     DatabaseModule,
     AuthModule,
+    StorageModule,
     EventModule,
     FamiliesModule,
     AnnouncementsModule,
@@ -24,6 +27,7 @@ import { ShoppingModule } from './shopping/shopping.module.js';
     ActivitiesModule,
     ExpensesModule,
     SecretSantaModule,
+    WishlistModule,
     PlaylistModule,
     PhotosModule,
   ],

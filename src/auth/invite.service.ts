@@ -2,15 +2,13 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { DatabaseService } from '../db/database.service.js';
 import { eventConfig } from '../db/schema.js';
-import {
-  generateInviteCode,
-  inviteCodesMatch,
-  isInviteRequired,
-  normalizeInviteCode,
-} from './invite-code.js';
+import { generateInviteCode, normalizeInviteCode } from './invite-code.js';
 import { RateLimitService } from './rate-limit.service.js';
 
-const MAX_CODE_FAILURES = 15;
+// Muchos celulares comparten la misma IP, así que el margen es amplio.
+const MAX_CODE_FAILURES = 30;
+
+export type EventRow = typeof eventConfig.$inferSelect;
 
 @Injectable()
 export class InviteService {
@@ -19,43 +17,39 @@ export class InviteService {
     private readonly rateLimit: RateLimitService,
   ) {}
 
-  async getCode(): Promise<string | null> {
-    const [config] = await this.dbService.db
-      .select({ inviteCode: eventConfig.inviteCode })
+  /**
+   * El código es la llave de cada familia: dice a qué celebración se quiere
+   * entrar. Lanza 401 si no corresponde a ninguna.
+   */
+  async resolve(rawCode: string | undefined, clientKey: string): Promise<EventRow> {
+    const limitKey = `invite:${clientKey}`;
+    this.rateLimit.assertAllowed(limitKey, MAX_CODE_FAILURES);
+
+    const code = normalizeInviteCode(rawCode);
+    // Una petición sin código no cuenta como intento de adivinarlo.
+    if (!code) {
+      throw new UnauthorizedException('Necesitas el código de invitación de tu familia');
+    }
+
+    const [event] = await this.dbService.db
+      .select()
       .from(eventConfig)
-      .where(eq(eventConfig.id, 'navidad-2026'));
-    return config?.inviteCode ?? null;
+      .where(eq(eventConfig.inviteCode, code));
+
+    // Acertar no borra los fallos: si no, bastaría un código propio para seguir adivinando.
+    if (!event) {
+      this.rateLimit.registerFailure(limitKey);
+      throw new UnauthorizedException('Ese código de invitación no es correcto');
+    }
+    return event;
   }
 
-  async regenerate(): Promise<string> {
+  async regenerate(eventId: string): Promise<string> {
     const code = generateInviteCode();
     await this.dbService.db
       .update(eventConfig)
       .set({ inviteCode: code, updatedAt: new Date() })
-      .where(eq(eventConfig.id, 'navidad-2026'));
+      .where(eq(eventConfig.id, eventId));
     return code;
-  }
-
-  /**
-   * Lanza 401 si el código no coincide con el de la invitación familiar.
-   * Con INVITE_REQUIRED=false no pide nada (útil mientras la app se prueba).
-   */
-  async assertValid(rawCode: string | undefined, clientKey: string): Promise<void> {
-    if (!isInviteRequired()) return;
-
-    const limitKey = `invite:${clientKey}`;
-    this.rateLimit.assertAllowed(limitKey, MAX_CODE_FAILURES);
-
-    // Una petición sin código no cuenta como intento de adivinarlo.
-    if (!normalizeInviteCode(rawCode)) {
-      throw new UnauthorizedException('Necesitas el código de invitación de la familia');
-    }
-
-    if (!inviteCodesMatch(rawCode, await this.getCode())) {
-      this.rateLimit.registerFailure(limitKey);
-      throw new UnauthorizedException('Ese código de invitación no es correcto');
-    }
-
-    this.rateLimit.clear(limitKey);
   }
 }

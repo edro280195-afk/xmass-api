@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 
 export interface AuthPayload {
   memberId: string;
+  /** La celebración a la que pertenece: todo lo que ve y toca es de ahí. */
+  eventId: string;
   familyGroupId: string;
   fullName: string;
   isAdmin: boolean;

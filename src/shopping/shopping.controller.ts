@@ -11,7 +11,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
@@ -26,11 +26,18 @@ export class ShoppingController {
   constructor(private readonly dbService: DatabaseService) {}
 
   @Get()
-  async list() {
+  async list(@CurrentUser() user: AuthPayload) {
     const [items, allMembers, allFamilies] = await Promise.all([
-      this.dbService.db.select().from(shoppingItems).orderBy(asc(shoppingItems.createdAt)),
-      this.dbService.db.select().from(members),
-      this.dbService.db.select().from(familyGroups),
+      this.dbService.db
+        .select()
+        .from(shoppingItems)
+        .where(eq(shoppingItems.eventId, user.eventId))
+        .orderBy(asc(shoppingItems.createdAt)),
+      this.dbService.db.select().from(members).where(eq(members.eventId, user.eventId)),
+      this.dbService.db
+        .select()
+        .from(familyGroups)
+        .where(eq(familyGroups.eventId, user.eventId)),
     ]);
 
     const memberMap = new Map(allMembers.map((m) => [m.id, m]));
@@ -82,6 +89,7 @@ export class ShoppingController {
     const [created] = await this.dbService.db
       .insert(shoppingItems)
       .values({
+        eventId: user.eventId,
         title,
         category,
         quantity: body.quantity?.trim() || '1',
@@ -115,12 +123,7 @@ export class ShoppingController {
       action?: 'CLAIM_SELF' | 'CLAIM_FAMILY' | 'UNCLAIM' | 'MARK_PURCHASED';
     },
   ) {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(shoppingItems)
-      .where(eq(shoppingItems.id, id));
-
-    if (!existing) throw new NotFoundException('Artículo no encontrado');
+    const existing = await this.findItem(id, user.eventId);
 
     const updates: Partial<typeof shoppingItems.$inferInsert> = {};
 
@@ -171,17 +174,22 @@ export class ShoppingController {
 
   @Delete(':id')
   async remove(@Param('id') id: string, @CurrentUser() user: AuthPayload) {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(shoppingItems)
-      .where(eq(shoppingItems.id, id));
-
-    if (!existing) throw new NotFoundException('Artículo no encontrado');
+    const existing = await this.findItem(id, user.eventId);
     if (!user.isAdmin && existing.createdByMemberId !== user.memberId) {
       throw new ForbiddenException('Solo quien lo creó o el organizador puede eliminarlo');
     }
 
     await this.dbService.db.delete(shoppingItems).where(eq(shoppingItems.id, id));
     return { deleted: true };
+  }
+
+  /** Busca solo dentro de la celebración: lo de otra familia "no existe". */
+  private async findItem(id: string, eventId: string) {
+    const [item] = await this.dbService.db
+      .select()
+      .from(shoppingItems)
+      .where(and(eq(shoppingItems.id, id), eq(shoppingItems.eventId, eventId)));
+    if (!item) throw new NotFoundException('Artículo no encontrado');
+    return item;
   }
 }
