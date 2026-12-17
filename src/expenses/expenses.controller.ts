@@ -11,7 +11,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
 import { DatabaseService } from '../db/database.service.js';
@@ -34,7 +34,7 @@ export class ExpensesController {
 
   @Get()
   async listWithSummary(@CurrentUser() user: AuthPayload) {
-    const [allExpenses, allFamilies, allMembers] = await Promise.all([
+    const [allExpenses, allFamilies, allMembers, purchasedShopping] = await Promise.all([
       this.dbService.db
         .select()
         .from(expenses)
@@ -45,10 +45,34 @@ export class ExpensesController {
         .from(familyGroups)
         .where(eq(familyGroups.eventId, user.eventId)),
       this.dbService.db.select().from(members).where(eq(members.eventId, user.eventId)),
+      this.dbService.db
+        .select()
+        .from(shoppingItems)
+        .where(and(eq(shoppingItems.eventId, user.eventId), eq(shoppingItems.status, 'PURCHASED')))
+        .orderBy(asc(shoppingItems.createdAt)),
     ]);
 
     const memberMap = new Map(allMembers.map((m) => [m.id, m]));
     const familyMap = new Map(allFamilies.map((f) => [f.id, f]));
+    const pricedShoppingIds = new Set(
+      allExpenses.map((e) => e.shoppingItemId).filter((id): id is string => Boolean(id)),
+    );
+    const unpricedItems = purchasedShopping
+      .filter((item) => !pricedShoppingIds.has(item.id))
+      .map((item) => {
+        const claimedMember = item.claimedByMemberId ? memberMap.get(item.claimedByMemberId) : null;
+        const claimedFamily = item.claimedByFamilyId ? familyMap.get(item.claimedByFamilyId) : null;
+        return {
+          id: item.id,
+          title: item.title,
+          quantity: item.quantity,
+          claimedByMemberId: item.claimedByMemberId,
+          claimedByFamilyId: item.claimedByFamilyId,
+          claimedByMemberName: claimedMember?.fullName ?? null,
+          claimedByFamilyAlias: claimedFamily?.alias ?? null,
+          claimedByFamilyEmoji: claimedFamily?.avatarEmoji ?? null,
+        };
+      });
 
     const totalSpent = allExpenses.reduce((sum, e) => sum + Number(e.amount), 0);
     const allAdults = allMembers.filter((m) => m.isAdult);
@@ -131,6 +155,7 @@ export class ExpensesController {
           paidByFamilyEmoji: family?.avatarEmoji ?? null,
         };
       }),
+      unpricedItems,
       summary: {
         totalSpent: Number(totalSpent.toFixed(2)),
         confirmedAdultsCount: confirmedAdults.length,
@@ -150,8 +175,8 @@ export class ExpensesController {
     body: {
       description?: string;
       amount?: number;
-      paidByMemberId?: string;
-      paidByFamilyId?: string;
+      paidByMemberId?: string | null;
+      paidByFamilyId?: string | null;
       shoppingItemId?: string | null;
       activityId?: string | null;
       notes?: string;
@@ -164,20 +189,72 @@ export class ExpensesController {
       throw new BadRequestException('Ingresa un monto mayor a 0');
     }
 
-    const paidByMemberId = body.paidByMemberId || user.memberId;
+    const paidByMemberId =
+      body.paidByMemberId !== undefined ? body.paidByMemberId || null : user.memberId;
     let paidByFamilyId = body.paidByFamilyId || user.familyGroupId;
 
-    const [payer] = await this.dbService.db
-      .select()
-      .from(members)
-      .where(and(eq(members.id, paidByMemberId), eq(members.eventId, user.eventId)));
-    if (!payer) throw new BadRequestException('Esa persona no está en la celebración');
-    if (body.paidByMemberId && !body.paidByFamilyId) paidByFamilyId = payer.familyGroupId;
+    if (paidByMemberId) {
+      const [payer] = await this.dbService.db
+        .select()
+        .from(members)
+        .where(and(eq(members.id, paidByMemberId), eq(members.eventId, user.eventId)));
+      if (!payer) throw new BadRequestException('Esa persona no está en la celebración');
+      if (body.paidByMemberId && !body.paidByFamilyId) paidByFamilyId = payer.familyGroupId;
+    }
     await this.assertBelongs(user.eventId, paidByFamilyId, body.shoppingItemId, body.activityId);
 
     // Solo el organizador puede anotar gastos a nombre de otra familia.
     if (!user.isAdmin && paidByFamilyId !== user.familyGroupId) {
       throw new ForbiddenException('Solo puedes anotar gastos de tu propia familia');
+    }
+
+    // Si el gasto viene de un artículo de la lista, se actualiza si ya existía (evita duplicados)
+    // y se marca el artículo como comprado automáticamente.
+    if (body.shoppingItemId) {
+      const [existingForItem] = await this.dbService.db
+        .select()
+        .from(expenses)
+        .where(
+          and(
+            eq(expenses.eventId, user.eventId),
+            eq(expenses.shoppingItemId, body.shoppingItemId),
+          ),
+        );
+
+      const [shoppingItem] = await this.dbService.db
+        .select()
+        .from(shoppingItems)
+        .where(
+          and(eq(shoppingItems.id, body.shoppingItemId), eq(shoppingItems.eventId, user.eventId)),
+        );
+
+      if (shoppingItem && shoppingItem.status !== 'PURCHASED') {
+        await this.dbService.db
+          .update(shoppingItems)
+          .set({
+            status: 'PURCHASED',
+            ...(shoppingItem.claimedByFamilyId
+              ? {}
+              : { claimedByMemberId: paidByMemberId, claimedByFamilyId: paidByFamilyId }),
+          })
+          .where(eq(shoppingItems.id, shoppingItem.id));
+      }
+
+      if (existingForItem) {
+        if (!user.isAdmin && existingForItem.paidByFamilyId !== user.familyGroupId) {
+          throw new ForbiddenException('Solo tu familia o el organizador pueden editar este gasto');
+        }
+        const [updated] = await this.dbService.db
+          .update(expenses)
+          .set({
+            description,
+            amount: amount.toFixed(2),
+            notes: body.notes?.trim() ?? existingForItem.notes,
+          })
+          .where(eq(expenses.id, existingForItem.id))
+          .returning();
+        return { ...updated, amount: Number(updated.amount) };
+      }
     }
 
     const [created] = await this.dbService.db

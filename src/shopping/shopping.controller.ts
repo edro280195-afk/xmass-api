@@ -11,12 +11,12 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull } from 'drizzle-orm';
 import { AuthGuard, CurrentUser } from '../auth/auth.guard.js';
 import type { AuthPayload } from '../auth/token.service.js';
 import { cleanText } from '../common/text.js';
 import { DatabaseService } from '../db/database.service.js';
-import { familyGroups, members, shoppingItems } from '../db/schema.js';
+import { expenses, familyGroups, members, shoppingItems } from '../db/schema.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 
 const VALID_CATEGORIES = ['CENA', 'BEBIDAS', 'POSTRES', 'DESECHABLES', 'DECORACION', 'OTROS'];
@@ -33,7 +33,7 @@ export class ShoppingController {
 
   @Get()
   async list(@CurrentUser() user: AuthPayload) {
-    const [items, allMembers, allFamilies] = await Promise.all([
+    const [items, allMembers, allFamilies, linkedExpenses] = await Promise.all([
       this.dbService.db
         .select()
         .from(shoppingItems)
@@ -44,10 +44,21 @@ export class ShoppingController {
         .select()
         .from(familyGroups)
         .where(eq(familyGroups.eventId, user.eventId)),
+      this.dbService.db
+        .select()
+        .from(expenses)
+        .where(and(eq(expenses.eventId, user.eventId), isNotNull(expenses.shoppingItemId)))
+        .orderBy(desc(expenses.createdAt)),
     ]);
 
     const memberMap = new Map(allMembers.map((m) => [m.id, m]));
     const familyMap = new Map(allFamilies.map((f) => [f.id, f]));
+    const expenseByItem = new Map<string, (typeof linkedExpenses)[number]>();
+    for (const exp of linkedExpenses) {
+      if (exp.shoppingItemId && !expenseByItem.has(exp.shoppingItemId)) {
+        expenseByItem.set(exp.shoppingItemId, exp);
+      }
+    }
 
     return items.map((item) => {
       const claimedByMember = item.claimedByMemberId
@@ -57,9 +68,12 @@ export class ShoppingController {
         ? familyMap.get(item.claimedByFamilyId)
         : null;
       const createdBy = item.createdByMemberId ? memberMap.get(item.createdByMemberId) : null;
+      const linked = expenseByItem.get(item.id) ?? null;
       return {
         ...item,
         estimatedCost: item.estimatedCost ? Number(item.estimatedCost) : null,
+        expenseId: linked?.id ?? null,
+        actualCost: linked ? Number(linked.amount) : null,
         claimedByMemberName: claimedByMember?.fullName ?? null,
         claimedByFamilyName: claimedByFamily?.name ?? null,
         claimedByFamilyAlias: claimedByFamily?.alias ?? null,
@@ -208,6 +222,13 @@ export class ShoppingController {
       .set(updates)
       .where(eq(shoppingItems.id, id))
       .returning();
+
+    // Si alguien suelta un artículo que ya tenía gasto anotado, también se quita ese gasto.
+    if (body.action === 'UNCLAIM') {
+      await this.dbService.db
+        .delete(expenses)
+        .where(and(eq(expenses.eventId, user.eventId), eq(expenses.shoppingItemId, id)));
+    }
 
     // Solo se avisa cuando de verdad cambió quién lo lleva.
     if (body.action === 'CLAIM_SELF' || body.action === 'CLAIM_FAMILY') {
